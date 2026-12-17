@@ -9,10 +9,15 @@ import getpass
 import io
 import os
 import shutil
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
 SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules"}
+# HfApi methods that only read; every other public method changes something on the Hub and is blocked
+HUB_READS = ("list_", "get_", "repo_info", "model_info", "dataset_info", "space_info", "file_exists",
+             "repo_exists", "revision_exists", "whoami", "hf_hub_download", "snapshot_download",
+             "auth_check", "parse_safetensors_file_metadata", "paper_info", "file_metadata", "run_as_future")
 
 
 @dataclass
@@ -45,7 +50,15 @@ def default_exempt() -> tuple[Path, ...]:
     for var in ("HF_HOME", "TORCH_HOME", "TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR"):
         if os.environ.get(var):
             roots.append(Path(os.environ[var]))
-    roots.append(Path("/tmp") / f"torchinductor_{getpass.getuser()}")
+    # inductor's default cache sits in shared /tmp: trust it only as our own real directory, not a
+    # symlink someone else planted, which would turn writes into their target into in-place writes
+    inductor = Path("/tmp") / f"torchinductor_{getpass.getuser()}"
+    try:
+        st = os.lstat(inductor)
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022:
+            roots.append(inductor)
+    except FileNotFoundError:
+        pass
     return tuple(roots)
 
 
@@ -60,6 +73,12 @@ def redirect_path(path, policy: Policy) -> Path | None:
     if _inside(p, policy.tmpdir) or any(_inside(p, r) for r in policy.exempt):
         return None
     return Path(policy.tmpdir) / "redirect" / p.lstrip(os.sep)
+
+
+def _is_old(path: str, policy: Policy) -> bool:
+    """A file or directory that holds data from before the session: protected from delete and move.
+    A directory's own mtime is not enough, since creating a subdirectory in it bumps it."""
+    return is_protected(path, policy) or (os.path.isdir(path) and _has_old_file(path, policy))
 
 
 def is_protected(path, policy: Policy) -> bool:
@@ -160,7 +179,7 @@ def install(policy: Policy, log: SideEffectLog) -> None:
 
     def gn_rmtree(path, *args, **kwargs):
         k = key(path)
-        if is_protected(k, policy) or (os.path.isdir(k) and _has_old_file(k, policy)):
+        if _is_old(k, policy):
             log.skipped.append(k)
             return None
         return real_rmtree(path, *args, **kwargs)
@@ -171,7 +190,7 @@ def install(policy: Policy, log: SideEffectLog) -> None:
             s = key(src)
             if s in log.redirected:
                 src_real = log.redirected.pop(s)
-            elif is_protected(s, policy):
+            elif _is_old(s, policy):
                 log.skipped.append(s)
                 return None
             else:
@@ -223,13 +242,25 @@ def _patch_hub(log: SideEffectLog) -> None:
 
     if importlib.util.find_spec("huggingface_hub") is None:
         return
+    import inspect
+
     import huggingface_hub
 
-    def blocked(*args, **kwargs):
-        log.blocked.append("create_commit")
-        raise Blocked("upload to the Hugging Face Hub blocked during a goodnight probe")
+    def make_blocked(name):
+        def blocked(*args, **kwargs):
+            log.blocked.append(name)
+            raise Blocked(f"Hugging Face Hub call {name}() blocked during a goodnight probe")
+        return blocked
 
-    huggingface_hub.HfApi.create_commit = blocked
+    def writes(name: str) -> bool:
+        return not name.startswith("_") and not name.startswith(HUB_READS)
+
+    api = huggingface_hub.HfApi
+    for name, fn in list(vars(api).items()):
+        if callable(fn) and writes(name):
+            setattr(api, name, make_blocked(name))
+    # module-level functions are methods bound to a default HfApi before we patched the class
     for mod in (huggingface_hub, getattr(huggingface_hub, "hf_api", None)):
-        if mod is not None and hasattr(mod, "create_commit"):
-            mod.create_commit = blocked
+        for name, obj in list(vars(mod).items()) if mod is not None else ():
+            if inspect.ismethod(obj) and isinstance(obj.__self__, api) and writes(name):
+                setattr(mod, name, make_blocked(name))

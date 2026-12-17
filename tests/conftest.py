@@ -34,3 +34,26 @@ def spec_for(script: Path, tmp_path: Path, steps: int = 50) -> dict:
         "session_start_ns": time.time_ns(),
         "result": str(gn / "baseline.json"),
     }
+
+
+FAKES = Path(__file__).parent / "fakes"
+
+
+@pytest.fixture
+def fakes_on_path(monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", str(FAKES))
+
+
+def run_goodnight(*args: str):
+    """Run the CLI on a script (first argument) as a user would; return the process and the JSON report."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    script = Path(args[0])
+    env = os.environ | {"CUDA_VISIBLE_DEVICES": ""}
+    proc = subprocess.run([sys.executable, "-m", "goodnight.cli", *args], cwd=script.parent, env=env,
+                          capture_output=True, text=True, timeout=300)
+    report = script.parent / "goodnight-report.json"
+    return proc, (json.loads(report.read_text()) if report.exists() else None)

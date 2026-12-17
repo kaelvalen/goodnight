@@ -12,6 +12,7 @@ def test_crash_points_at_user_line(script, tmp_path):
     r = run_probe(spec_for(script("crash_at_step3.py"), tmp_path), 120)
     assert r["status"] == "crashed" and r["error"]["type"] == "KeyError"
     assert r["error"]["where"].startswith("crash_at_step3.py:") and len(r["steps"]) == 3
+    assert "runpy" not in r["error"]["tail"] and 'config["lr_scale"]' in r["error"]["tail"]
 
 
 def test_except_exception_does_not_swallow_stop(script, tmp_path):

@@ -28,6 +28,15 @@ def _where(exc: BaseException, roots: list[str]) -> str | None:
     return None
 
 
+def _tail(exc: BaseException) -> str:
+    """The traceback without runpy's and goodnight's own frames, last 20 lines."""
+    frames = [f for f in traceback.extract_tb(exc.__traceback__)
+              if not f.filename.startswith("<frozen") and not os.path.abspath(f.filename).startswith(HERE)]
+    text = "".join(traceback.StackSummary.from_list(frames).format())
+    text += "".join(traceback.format_exception_only(type(exc), exc))
+    return "\n".join(text.splitlines()[-20:])
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     real_open = builtins.open
@@ -69,9 +78,8 @@ def main(argv: list[str] | None = None) -> int:
             result["error"] = {"type": "SystemExit", "message": f"exit code {e.code}",
                                "where": _where(e, roots), "tail": ""}
     except BaseException as e:  # the script's own failure is the finding
-        tail = "".join(traceback.format_exception(type(e), e, e.__traceback__)).splitlines()[-20:]
         result["error"] = {"type": type(e).__name__, "message": str(e), "where": _where(e, roots),
-                           "tail": "\n".join(tail)}
+                           "tail": _tail(e)}
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         result["steps"] = rec.steps

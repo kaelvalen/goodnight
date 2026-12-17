@@ -16,6 +16,7 @@ class Report:
     findings: list[Finding]
     protected: dict[str, int] = field(default_factory=dict)
     goodnight_error: str | None = None
+    checked: dict | None = None  # steps, wall_s, startup_s of the baseline: what the verdict rests on
 
 
 def verdict(r: Report) -> str:
@@ -60,6 +61,10 @@ def render_text(r: Report) -> str:
         lines += [r.goodnight_error, ""]
     if (p := _protection_line(r.protected)):
         lines += [p, ""]
+    if r.checked and r.checked.get("steps"):
+        c = r.checked
+        startup = f" (startup {c['startup_s']:.0f}s)" if c.get("startup_s") is not None else ""
+        lines.append(f"Checked {_count(c['steps'], 'optimizer step', 'optimizer steps')} in {c['wall_s']:.0f}s{startup}.")
     lines.append(verdict(r))
     return "\n".join(lines) + "\n"
 
@@ -76,5 +81,6 @@ def write_files(r: Report, directory: Path) -> tuple[Path, Path]:
         "findings": [f.to_dict() for f in r.findings],
         "protected": r.protected,
         "goodnight_error": r.goodnight_error,
+        "checked": r.checked,
     }, indent=2) + "\n")
     return md, js

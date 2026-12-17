@@ -26,6 +26,12 @@ def test_render_text_orders_sections_and_ends_with_verdict():
     assert text.rstrip().endswith("Don't go to bed yet.")
 
 
+def test_checked_line_before_verdict():
+    r = Report("t.py", [], {}, checked={"steps": 50, "wall_s": 41.2, "startup_s": 12.3})
+    lines = render_text(r).rstrip().splitlines()
+    assert lines[-2:] == ["Checked 50 optimizer steps in 41s (startup 12s).", "Safe to sleep."]
+
+
 def test_write_files(tmp_path):
     md, js = write_files(Report("t.py", [Finding("FAIL", "b", "bad")], {}), tmp_path)
     assert json.loads(js.read_text())["verdict"] == "Don't go to bed yet."

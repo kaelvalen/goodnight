@@ -1,0 +1,66 @@
+"""goodnight [--budget 8m] [--report-dir DIR] (SCRIPT | -m MODULE) [ARGS...]"""
+
+import re
+import sys
+from pathlib import Path
+
+from .report import exit_code, render_text, write_files
+from .session import Target, run_session
+
+USAGE = """usage: goodnight [--budget 8m] [--report-dir DIR] (SCRIPT | -m MODULE) [ARGS...]
+
+Runs your training script for a few minutes before the long run and tells you whether it is safe
+to go to sleep. Everything after SCRIPT (or -m MODULE) is passed to your script unchanged.
+
+  --budget TIME      time for all probes: 90s, 8m, 1h (default 8m)
+  --report-dir DIR   where goodnight-report.md/.json go (default: the script's directory)
+"""
+
+
+def parse_budget(text: str) -> int:
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*", text)
+    if not m:
+        raise ValueError(f"cannot read budget {text!r}; use e.g. 90s, 8m or 1h")
+    return int(float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)])
+
+
+def _parse(argv: list[str]) -> tuple[Target, int, Path | None]:
+    budget, report_dir, i = "8m", None, 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            print(USAGE)
+            raise SystemExit(0)
+        if a in ("--budget", "--report-dir") and i + 1 < len(argv):
+            if a == "--budget":
+                budget = argv[i + 1]
+            else:
+                report_dir = Path(argv[i + 1])
+            i += 2
+        elif a == "-m" and i + 1 < len(argv):
+            return Target(None, argv[i + 1], argv[i + 2:], Path.cwd()), parse_budget(budget), report_dir
+        elif a.startswith("-"):
+            raise ValueError(f"unknown option {a}\n\n{USAGE}")
+        else:
+            return Target(Path(a), None, argv[i + 1:], Path.cwd()), parse_budget(budget), report_dir
+    raise ValueError(USAGE)
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        target, budget_s, report_dir = _parse(sys.argv[1:] if argv is None else argv)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
+    if target.script and not target.script.is_file():
+        print(f"goodnight: no such script: {target.script}", file=sys.stderr)
+        return 2
+    report = run_session(target, budget_s)
+    print(render_text(report), end="")
+    out = report_dir or (target.script.resolve().parent if target.script else target.cwd)
+    write_files(report, out)
+    return exit_code(report)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

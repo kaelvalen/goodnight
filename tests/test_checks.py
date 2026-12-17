@@ -1,0 +1,64 @@
+from goodnight.checks import analyze_baseline
+
+
+def step(i, loss, grads=None, none=(), nonfinite=(), opt=0):
+    return {"i": i, "opt": opt, "t": 0.1 * i, "loss": loss, "grads": grads or {"a": [1.0, 0.0]},
+            "none_grads": list(none), "nonfinite": list(nonfinite), "mem": None}
+
+
+def result(status, steps, error=None):
+    return {"probe": "baseline", "status": status, "startup_s": 1.0, "wall_s": 2.0, "steps": steps,
+            "error": error, "side_effects": None}
+
+
+def err(type_, message, where):
+    return {"type": type_, "message": message, "where": where, "tail": "Traceback ..."}
+
+
+def test_dead_param_needs_three_records_of_its_optimizer():
+    steps = [step(i, 1.0, grads={"a": [1.0, 0.0], "head.weight": [0.0, 1.0]}) for i in range(3)]
+    [f] = analyze_baseline(result("done", steps))
+    assert (f.level, f.id) == ("FAIL", "dead_param") and "head.weight" in "".join(f.evidence)
+    assert analyze_baseline(result("done", steps[:2])) == []
+
+
+def test_dead_param_is_per_optimizer():  # GAN: G's params are absent from D's records, not dead
+    g = [step(i, 1.0, grads={"g.w": [1.0, 0.0]}, opt=0) for i in range(0, 6, 2)]
+    d = [step(i, 1.0, grads={"d.w": [1.0, 0.0]}, opt=1) for i in range(1, 6, 2)]
+    assert analyze_baseline(result("done", sorted(g + d, key=lambda s: s["i"]))) == []
+
+
+def test_none_grad_every_step_is_dead():
+    steps = [step(i, 1.0, grads={"a": [1.0, 0.0]}, none=("enc.weight",)) for i in range(3)]
+    assert analyze_baseline(result("done", steps))[0].id == "dead_param"
+
+
+def test_a_param_alive_once_is_not_dead():
+    steps = [step(0, 1.0, grads={"a": [1.0, 0.0], "b": [0.5, 0.0]})] + \
+            [step(i, 1.0, grads={"a": [1.0, 0.0], "b": [0.0, 1.0]}) for i in range(1, 4)]
+    assert analyze_baseline(result("done", steps)) == []
+
+
+def test_first_nonfinite_is_reported_once():
+    steps = [step(0, 1.0), step(1, float("nan")), step(2, float("nan"))]
+    [f] = analyze_baseline(result("done", steps))
+    assert f.id == "nonfinite" and "step 1" in f.title
+
+
+def test_nonfinite_gradient_names_the_parameter():
+    steps = [step(0, 1.0), step(1, 1.0, nonfinite=("dec.bias",))]
+    [f] = analyze_baseline(result("done", steps))
+    assert f.id == "nonfinite" and "dec.bias" in f.title + "".join(f.evidence)
+
+
+def test_crash_blocked_timeout_and_no_steps():
+    assert analyze_baseline(result("crashed", [], error=err("KeyError", "'x'", "t.py:4")))[0].where == "t.py:4"
+    assert analyze_baseline(result("crashed", [], error=err("Blocked", "Hub call create_repo() blocked", None)))[0].id == "upload_blocked"
+    assert analyze_baseline(result("timeout", []))[0].id == "probe_timeout"
+    assert analyze_baseline(result("finished", []))[0].id == "no_steps"
+
+
+def test_steps_before_a_crash_are_still_analyzed():
+    steps = [step(i, 1.0, none=("head.weight",)) for i in range(3)]
+    ids = {f.id for f in analyze_baseline(result("crashed", steps, error=err("KeyError", "'x'", "t.py:4")))}
+    assert ids == {"crash", "dead_param"}

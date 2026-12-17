@@ -1,0 +1,80 @@
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .findings import Finding
+
+SAFE = "Safe to sleep."
+NOT_SAFE = "Don't go to bed yet."
+NOT_CHECKED = "goodnight could not check this run."
+LEVELS = ("FAIL", "WARN", "UNSEEN")
+
+
+@dataclass
+class Report:
+    target: str
+    findings: list[Finding]
+    protected: dict[str, int] = field(default_factory=dict)
+    goodnight_error: str | None = None
+
+
+def verdict(r: Report) -> str:
+    if r.goodnight_error:
+        return NOT_CHECKED
+    return NOT_SAFE if any(f.level == "FAIL" for f in r.findings) else SAFE
+
+
+def exit_code(r: Report) -> int:
+    if r.goodnight_error:
+        return 2
+    return 1 if any(f.level == "FAIL" for f in r.findings) else 0
+
+
+def _count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _protection_line(p: dict[str, int]) -> str | None:
+    parts = [_count(n, one, many) for n, one, many in (
+        (p.get("redirected", 0), "write redirected", "writes redirected"),
+        (p.get("skipped_deletes", 0), "delete skipped", "deletes skipped"),
+        (p.get("blocked_uploads", 0), "upload blocked", "uploads blocked"),
+    ) if n]
+    return "goodnight protected your files: " + ", ".join(parts) if parts else None
+
+
+def render_text(r: Report) -> str:
+    lines = [f"goodnight: {r.target}", ""]
+    for level in LEVELS:
+        group = [f for f in r.findings if f.level == level]
+        if not group:
+            continue
+        lines.append(level)
+        for f in group:
+            lines.append(f"  {f.title}")
+            if f.where:
+                lines.append(f"    at {f.where}")
+            lines.extend(f"    {e}" for e in f.evidence)
+        lines.append("")
+    if r.goodnight_error:
+        lines += [r.goodnight_error, ""]
+    if (p := _protection_line(r.protected)):
+        lines += [p, ""]
+    lines.append(verdict(r))
+    return "\n".join(lines) + "\n"
+
+
+def write_files(r: Report, directory: Path) -> tuple[Path, Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    md = directory / "goodnight-report.md"
+    js = directory / "goodnight-report.json"
+    md.write_text("# goodnight report\n\n```\n" + render_text(r) + "```\n")
+    js.write_text(json.dumps({
+        "target": r.target,
+        "verdict": verdict(r),
+        "exit_code": exit_code(r),
+        "findings": [f.to_dict() for f in r.findings],
+        "protected": r.protected,
+        "goodnight_error": r.goodnight_error,
+    }, indent=2) + "\n")
+    return md, js

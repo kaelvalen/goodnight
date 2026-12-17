@@ -3,7 +3,7 @@ name = "goodnight"
 version = "0.1.0"
 description = "Run your PyTorch training script for a few minutes before the long run and find out whether it is safe to go to sleep."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = ["torch>=2.1"]
 

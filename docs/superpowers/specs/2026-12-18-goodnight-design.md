@@ -80,8 +80,9 @@ on a healthy script gets uninstalled after the first try and never comes back. T
   statistics already run as torch ops on the GPU, the tool's own overhead is seconds, and a
   compiled wheel per platform would break the ten-second `pip install` first try that the stars
   depend on.
-- Python >= 3.10. Line coverage uses `sys.monitoring` on 3.12+, `sys.settrace` limited to the
-  user's files below that.
+- Python >= 3.11 (3.10 reached end of life in October 2026, and its pathlib binds `os` functions at
+  import time, out of the sandbox's reach). Line coverage uses `sys.monitoring` on 3.12+,
+  `sys.settrace` limited to the user's files on 3.11.
 - When an in-process snapshot is used (fallback for LR branches), it goes to CPU RAM, not the GPU:
   8 GB does not hold two copies of a real model.
 - **No side effects on the user's files.** No file that existed before goodnight started may be

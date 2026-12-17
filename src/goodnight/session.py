@@ -10,7 +10,7 @@ from pathlib import Path
 from .checks import analyze_baseline
 from .launch import run_probe
 from .report import Report
-from .sandbox import changed_files, default_exempt, snapshot_dir, snapshot_tree
+from .sandbox import changed_files, default_exempt, snapshot_dir, snapshot_tree, watchable
 
 BASELINE_STEPS = 50
 
@@ -29,10 +29,19 @@ class Target:
 def _backstop_roots(target: Target) -> list[Path]:
     roots = [target.script.resolve().parent] if target.script else []
     cwd = target.cwd.resolve()
-    # the home directory or / as cwd would mean walking everything; the script's own tree still counts
-    if cwd not in (Path.home().resolve(), Path("/")) and not any(cwd.is_relative_to(r) for r in roots):
+    if not any(cwd.is_relative_to(r) for r in roots):
         roots.append(cwd)
-    return roots
+    # $HOME, / or /tmp itself would mean walking everything other programs write to
+    return [r for r in roots if watchable(str(r))]
+
+
+def _remove_empty_dirs(created: list[str]) -> None:
+    """Directories the probe made in the user's tree and left empty (writes went to the temp dir)."""
+    for d in sorted(set(created), key=lambda p: p.count("/"), reverse=True):
+        try:
+            os.rmdir(d)
+        except OSError:  # not empty or already gone: leave it
+            pass
 
 
 def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) -> Report:
@@ -55,7 +64,7 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
         result = run_probe(spec, timeout_s=budget_s)
         findings = analyze_baseline(result)
         error = None
-        if not result["steps"] and result["status"] != "crashed":
+        if not result["steps"] and not any(f.level == "FAIL" for f in findings):
             error = "goodnight saw no optimizer step, so nothing was checked."
 
         after: dict = {}
@@ -68,7 +77,9 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
         changed = sorted(set(changed))
         if changed:
             shown = ", ".join(changed[:10]) + (f" and {len(changed) - 10} more" if len(changed) > 10 else "")
-            error = f"goodnight changed files it promised not to touch: {shown}"
+            error = ("These files existed before goodnight started and changed while it ran; goodnight "
+                     f"promises to leave them alone, so treat this run as unchecked: {shown}")
+        _remove_empty_dirs(side.get("created_dirs") or [])
 
         protected = {"redirected": len(side.get("redirected") or {}),
                      "skipped_deletes": len(side.get("skipped") or []),

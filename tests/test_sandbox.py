@@ -30,3 +30,33 @@ def test_snapshot_and_changed_files(tmp_path):
     (tmp_path / "b").unlink()
     (tmp_path / "c").write_text("new")
     assert changed_files(before, snapshot_tree(tmp_path, ())) == [str(tmp_path / "a"), str(tmp_path / "b")]
+
+
+def test_shared_dirs_are_never_watched(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from goodnight.sandbox import watchable
+    from goodnight.session import Target, _backstop_roots
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert not watchable(str(tmp_path)) and not watchable("/") and not watchable("/tmp")
+    assert watchable(str(tmp_path / "project"))
+    t = Target(tmp_path / "train.py", None, [], tmp_path)
+    assert _backstop_roots(t) == []   # a script in $HOME itself: never walk all of $HOME
+
+
+def test_compile_caches_are_exempt(monkeypatch):
+    import getpass
+    import os
+    import shutil
+    from pathlib import Path
+
+    from goodnight.sandbox import default_exempt
+    monkeypatch.setattr(getpass, "getuser", lambda: "gn-test-fresh")
+    inductor = Path("/tmp/torchinductor_gn-test-fresh")
+    shutil.rmtree(inductor, ignore_errors=True)
+    try:
+        roots = default_exempt()
+        assert inductor in roots and inductor.is_dir() and (inductor.stat().st_mode & 0o777) == 0o700
+        assert Path.home() / ".triton" in roots
+    finally:
+        shutil.rmtree(inductor, ignore_errors=True)

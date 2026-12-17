@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 from conftest import run_goodnight
@@ -76,3 +77,52 @@ def test_nothing_checked_is_not_safe(script):  # anti-goal: no false comfort
 
 def test_parse_budget():
     assert [parse_budget(s) for s in ("90s", "8m", "1h", "45")] == [90, 480, 3600, 45]
+
+
+# final review fixes
+
+def test_blocked_before_first_step_is_not_safe(script, fakes_on_path):
+    proc, rep = run_goodnight(str(script("hub_before_training.py")))
+    assert proc.returncode == 2 and rep["verdict"] == "goodnight could not check this run."
+
+
+def test_shutil_copy_into_new_and_existing_paths(script):
+    s = script("copy_config.py")
+    d = s.parent
+    (d / "config.yaml").write_text("lr: 1\n")
+    (d / "secret.key").write_text("key")
+    os.chmod(d / "secret.key", 0o600)
+    st = (d / "secret.key").stat()
+    proc, rep = run_goodnight(str(s))
+    assert proc.returncode == 0, proc.stdout
+    after = (d / "secret.key").stat()
+    assert (d / "secret.key").read_text() == "key"
+    assert (after.st_mode, after.st_mtime_ns) == (st.st_mode, st.st_mtime_ns)
+    assert not (d / "out" / "config.yaml").exists()
+
+
+def test_new_dirs_and_markers_do_not_stay(script):
+    s = script("dirs_and_marker.py")
+    d = s.parent
+    (d / "runs" / "run_old").mkdir(parents=True)
+    (d / "runs" / "run_old" / "w.pt").write_bytes(b"w")
+    proc, _ = run_goodnight(str(s))
+    assert proc.returncode == 0, proc.stdout
+    assert not (d / "DONE").exists() and not (d / "runs" / "run_new").exists()
+    assert (d / "runs" / "run_old" / "w.pt").read_bytes() == b"w"
+
+
+def test_archive_module_writers_are_redirected(script):
+    s = script("archive_writers.py")
+    d = s.parent
+    (d / "config.yaml").write_text("lr: 1\n")
+    proc, _ = run_goodnight(str(s))
+    assert proc.returncode == 0, proc.stdout
+    assert (d / "config.yaml").read_text() == "lr: 1\n" and not (d / "snapshot.xz").exists()
+
+
+def test_python_floor_is_311():  # 3.10 is end of life and its pathlib bypasses the sandbox
+    import tomllib
+    from pathlib import Path
+    meta = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
+    assert meta["project"]["requires-python"] == ">=3.11"

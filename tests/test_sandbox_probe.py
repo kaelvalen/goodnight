@@ -40,3 +40,8 @@ def test_foreign_inductor_symlink_is_not_trusted(tmp_path, monkeypatch):
         assert link not in default_exempt()
     finally:
         link.unlink()
+
+
+def test_tempfile_first_use_inside_probe_does_not_deadlock(script, tmp_path):
+    r = run_probe(spec_for(script("tempdir_first.py"), tmp_path), 30)
+    assert r["status"] == "done", r["status"]

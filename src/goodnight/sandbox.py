@@ -10,6 +10,7 @@ import io
 import os
 import shutil
 import stat
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,10 +34,11 @@ class SideEffectLog:
     skipped: list[str] = field(default_factory=list)
     blocked: list[str] = field(default_factory=list)
     watched: dict[str, dict[str, list[int]]] = field(default_factory=dict)
+    created_dirs: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return {"redirected": self.redirected, "skipped": self.skipped,
-                "blocked": self.blocked, "watched": self.watched}
+        return {"redirected": self.redirected, "skipped": self.skipped, "blocked": self.blocked,
+                "watched": self.watched, "created_dirs": self.created_dirs}
 
 
 class Blocked(Exception):
@@ -46,13 +48,18 @@ class Blocked(Exception):
 def default_exempt() -> tuple[Path, ...]:
     """Cache directories stay writable, so probes do not re-download models or re-compile kernels."""
     home = Path.home()
-    roots = [Path(os.environ.get("XDG_CACHE_HOME", home / ".cache"))]
+    # ~/.triton: triton compiles kernels there and a compiler subprocess reads them back by path
+    roots = [Path(os.environ.get("XDG_CACHE_HOME", home / ".cache")), home / ".triton"]
     for var in ("HF_HOME", "TORCH_HOME", "TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR"):
         if os.environ.get(var):
             roots.append(Path(os.environ[var]))
     # inductor's default cache sits in shared /tmp: trust it only as our own real directory, not a
     # symlink someone else planted, which would turn writes into their target into in-place writes
     inductor = Path("/tmp") / f"torchinductor_{getpass.getuser()}"
+    try:  # create it ourselves when missing, so it is ours and compile can use it in place
+        os.mkdir(inductor, 0o700)
+    except FileExistsError:
+        pass
     try:
         st = os.lstat(inductor)
         if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022:
@@ -60,6 +67,15 @@ def default_exempt() -> tuple[Path, ...]:
     except FileNotFoundError:
         pass
     return tuple(roots)
+
+
+def _shared_dirs() -> set[str]:
+    return {os.path.realpath(p) for p in (Path.home(), "/", "/tmp", tempfile.gettempdir())}
+
+
+def watchable(directory: str, shared: set[str] | None = None) -> bool:
+    """Shared directories change under other programs (shell history, other tmp files): never diff them."""
+    return os.path.realpath(directory) not in (shared if shared is not None else _shared_dirs())
 
 
 def _inside(path: str, root: Path) -> bool:
@@ -103,7 +119,7 @@ def snapshot_dir(directory) -> dict[str, list[int]]:
             for e in it:
                 if e.is_file(follow_symlinks=False):
                     st = e.stat(follow_symlinks=False)
-                    out[e.path] = [st.st_size, st.st_mtime_ns]
+                    out[e.path] = [st.st_size, st.st_mtime_ns, st.st_mode]
     except OSError:
         pass
     return out
@@ -120,7 +136,7 @@ def snapshot_tree(root: Path, exempt: tuple[Path, ...], limit: int = 200_000) ->
                 st = os.lstat(p)
             except OSError:
                 continue
-            out[p] = [st.st_size, st.st_mtime_ns]
+            out[p] = [st.st_size, st.st_mtime_ns, st.st_mode]
             if len(out) >= limit:
                 return out
     return out
@@ -132,8 +148,12 @@ def changed_files(before: dict, after: dict) -> list[str]:
 
 def install(policy: Policy, log: SideEffectLog) -> None:
     """Patch file, delete, rename and upload functions for the rest of this process."""
-    real_open = builtins.open
+    # before any patch: tempfile's first use holds a non-reentrant lock while it calls os.open
+    shared = _shared_dirs()
+    real_open, real_os_open = builtins.open, os.open
     real_remove, real_unlink, real_rmdir = os.remove, os.unlink, os.rmdir
+    real_mkdir, real_utime = os.mkdir, os.utime
+    real_copymode, real_copystat = shutil.copymode, shutil.copystat
     real_rename, real_replace, real_rmtree = os.rename, os.replace, shutil.rmtree
 
     def key(path) -> str:
@@ -147,7 +167,7 @@ def install(policy: Policy, log: SideEffectLog) -> None:
         if target is None:
             return None
         parent = os.path.dirname(k)
-        if parent not in log.watched:
+        if parent not in log.watched and watchable(parent, shared):
             log.watched[parent] = snapshot_dir(parent)
         target.parent.mkdir(parents=True, exist_ok=True)
         if copy_existing and os.path.isfile(k):
@@ -165,6 +185,36 @@ def install(policy: Policy, log: SideEffectLog) -> None:
         elif key(file) in log.redirected:
             return real_open(log.redirected[key(file)], mode, *args, **kwargs)
         return real_open(file, mode, *args, **kwargs)
+
+    write_flags = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+    def gn_os_open(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is None and flags & write_flags:
+            keep = bool(flags & (os.O_APPEND | os.O_RDWR)) and not flags & os.O_TRUNC
+            path = write_target(path, copy_existing=keep) or path
+        elif dir_fd is None and key(path) in log.redirected:
+            path = log.redirected[key(path)]
+        return real_os_open(path, flags, mode, dir_fd=dir_fd)
+
+    def gn_mkdir(path, mode=0o777, *args, **kwargs):
+        k = key(path)
+        existed = os.path.lexists(k)
+        real_mkdir(path, mode, *args, **kwargs)
+        if not existed and redirect_path(k, policy) is not None:
+            log.created_dirs.append(k)  # removed after the probe if still empty
+
+    def gn_utime(path, *args, **kwargs):
+        if not isinstance(path, int) and key(path) in log.redirected:
+            return real_utime(log.redirected[key(path)], *args, **kwargs)
+        if not isinstance(path, int) and is_protected(path, policy):
+            return None  # touching an old file would change its mtime
+        return real_utime(path, *args, **kwargs)
+
+    def metadata_copy(real):
+        # copy/copy2 send the bytes through open() (redirected) and then chmod/utime the destination
+        def copy_meta(src, dst, *args, **kwargs):
+            return real(src, write_target(dst, copy_existing=True) or dst, *args, **kwargs)
+        return copy_meta
 
     def guarded_delete(real):
         def delete(path, *args, **kwargs):
@@ -201,12 +251,29 @@ def install(policy: Policy, log: SideEffectLog) -> None:
 
     # shortcut: os.path.exists and friends do not see redirected files; fine until a script branches on its own checkpoint existing (plan 2 short-epoch tests will show it)
     builtins.open = io.open = gn_open
+    os.open, os.mkdir, os.utime = gn_os_open, gn_mkdir, gn_utime
+    shutil.copymode, shutil.copystat = metadata_copy(real_copymode), metadata_copy(real_copystat)
+    _patch_bound_opens(gn_open)
     os.remove, os.unlink = guarded_delete(real_remove), guarded_delete(real_unlink)
     os.rmdir = guarded_delete(real_rmdir)
     os.rename, os.replace = guarded_move(real_rename), guarded_move(real_replace)
     shutil.rmtree = gn_rmtree
     _patch_writers(write_target)
     _patch_hub(log)
+
+
+def _patch_bound_opens(gn_open) -> None:
+    """tarfile, bz2 and lzma keep their own reference to open() from import time."""
+    import bz2
+    import tarfile
+
+    tarfile.bltn_open = gn_open
+    bz2._builtin_open = gn_open
+    try:
+        import lzma
+        lzma._builtin_open = gn_open
+    except ImportError:  # Python built without lzma
+        pass
 
 
 def _patch_writers(write_target) -> None:

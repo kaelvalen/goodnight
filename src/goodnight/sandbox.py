@@ -1,0 +1,235 @@
+"""Keep a probe from touching the user's files.
+
+Writes outside the probe's temp directory and the cache directories are redirected into it, a
+pre-existing file is never deleted or moved, and uploads to the Hugging Face Hub are blocked.
+"""
+
+import builtins
+import getpass
+import io
+import os
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules"}
+
+
+@dataclass
+class Policy:
+    tmpdir: Path
+    session_start_ns: int
+    exempt: tuple[Path, ...]
+
+
+@dataclass
+class SideEffectLog:
+    redirected: dict[str, str] = field(default_factory=dict)
+    skipped: list[str] = field(default_factory=list)
+    blocked: list[str] = field(default_factory=list)
+    watched: dict[str, dict[str, list[int]]] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {"redirected": self.redirected, "skipped": self.skipped,
+                "blocked": self.blocked, "watched": self.watched}
+
+
+class Blocked(Exception):
+    pass
+
+
+def default_exempt() -> tuple[Path, ...]:
+    """Cache directories stay writable, so probes do not re-download models or re-compile kernels."""
+    home = Path.home()
+    roots = [Path(os.environ.get("XDG_CACHE_HOME", home / ".cache"))]
+    for var in ("HF_HOME", "TORCH_HOME", "TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR"):
+        if os.environ.get(var):
+            roots.append(Path(os.environ[var]))
+    roots.append(Path("/tmp") / f"torchinductor_{getpass.getuser()}")
+    return tuple(roots)
+
+
+def _inside(path: str, root: Path) -> bool:
+    root_real = os.path.realpath(root)
+    return os.path.commonpath([os.path.realpath(path), root_real]) == root_real
+
+
+def redirect_path(path, policy: Policy) -> Path | None:
+    """Where a write to `path` must go; None means write in place."""
+    p = os.path.abspath(os.fsdecode(os.fspath(path)))
+    if _inside(p, policy.tmpdir) or any(_inside(p, r) for r in policy.exempt):
+        return None
+    return Path(policy.tmpdir) / "redirect" / p.lstrip(os.sep)
+
+
+def is_protected(path, policy: Policy) -> bool:
+    p = os.path.abspath(os.fsdecode(os.fspath(path)))
+    if not os.path.lexists(p) or redirect_path(p, policy) is None:
+        return False
+    return os.lstat(p).st_mtime_ns < policy.session_start_ns
+
+
+def _has_old_file(directory: str, policy: Policy) -> bool:
+    for root, _, files in os.walk(directory):
+        if any(os.lstat(os.path.join(root, f)).st_mtime_ns < policy.session_start_ns for f in files):
+            return True
+    return False
+
+
+def snapshot_dir(directory) -> dict[str, list[int]]:
+    """Size and mtime of the files directly in `directory` (not recursive)."""
+    out = {}
+    try:
+        with os.scandir(directory) as it:
+            for e in it:
+                if e.is_file(follow_symlinks=False):
+                    st = e.stat(follow_symlinks=False)
+                    out[e.path] = [st.st_size, st.st_mtime_ns]
+    except OSError:
+        pass
+    return out
+
+
+def snapshot_tree(root: Path, exempt: tuple[Path, ...], limit: int = 200_000) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS
+                       and not any(_inside(os.path.join(dirpath, d), r) for r in exempt)]
+        for f in filenames:
+            p = os.path.join(dirpath, f)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            out[p] = [st.st_size, st.st_mtime_ns]
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def changed_files(before: dict, after: dict) -> list[str]:
+    return sorted(p for p, meta in before.items() if after.get(p) != meta)
+
+
+def install(policy: Policy, log: SideEffectLog) -> None:
+    """Patch file, delete, rename and upload functions for the rest of this process."""
+    real_open = builtins.open
+    real_remove, real_unlink, real_rmdir = os.remove, os.unlink, os.rmdir
+    real_rename, real_replace, real_rmtree = os.rename, os.replace, shutil.rmtree
+
+    def key(path) -> str:
+        return os.path.abspath(os.fsdecode(os.fspath(path)))
+
+    def write_target(path, copy_existing: bool) -> str | None:
+        k = key(path)
+        if k in log.redirected:
+            return log.redirected[k]
+        target = redirect_path(k, policy)
+        if target is None:
+            return None
+        parent = os.path.dirname(k)
+        if parent not in log.watched:
+            log.watched[parent] = snapshot_dir(parent)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if copy_existing and os.path.isfile(k):
+            shutil.copyfile(k, target)
+        log.redirected[k] = str(target)
+        return str(target)
+
+    def gn_open(file, mode="r", *args, **kwargs):
+        if isinstance(file, int):
+            return real_open(file, mode, *args, **kwargs)
+        if any(c in mode for c in "wax+"):
+            target = write_target(file, copy_existing=any(c in mode for c in "a+"))
+            if target is not None:
+                return real_open(target, mode, *args, **kwargs)
+        elif key(file) in log.redirected:
+            return real_open(log.redirected[key(file)], mode, *args, **kwargs)
+        return real_open(file, mode, *args, **kwargs)
+
+    def guarded_delete(real):
+        def delete(path, *args, **kwargs):
+            k = key(path)
+            if k in log.redirected:
+                return real(log.redirected.pop(k))
+            if is_protected(k, policy):
+                log.skipped.append(k)
+                return None
+            return real(path, *args, **kwargs)
+        return delete
+
+    def gn_rmtree(path, *args, **kwargs):
+        k = key(path)
+        if is_protected(k, policy) or (os.path.isdir(k) and _has_old_file(k, policy)):
+            log.skipped.append(k)
+            return None
+        return real_rmtree(path, *args, **kwargs)
+
+    def guarded_move(real):
+        # shortcut: a directory renamed after files were redirected into it loses that mapping; fine until HF Trainer's checkpoint dirs (plan 4)
+        def move(src, dst, *args, **kwargs):
+            s = key(src)
+            if s in log.redirected:
+                src_real = log.redirected.pop(s)
+            elif is_protected(s, policy):
+                log.skipped.append(s)
+                return None
+            else:
+                src_real = src
+            dst_real = write_target(dst, copy_existing=False) or dst
+            return real(src_real, dst_real, *args, **kwargs)
+        return move
+
+    # shortcut: os.path.exists and friends do not see redirected files; fine until a script branches on its own checkpoint existing (plan 2 short-epoch tests will show it)
+    builtins.open = io.open = gn_open
+    os.remove, os.unlink = guarded_delete(real_remove), guarded_delete(real_unlink)
+    os.rmdir = guarded_delete(real_rmdir)
+    os.rename, os.replace = guarded_move(real_rename), guarded_move(real_replace)
+    shutil.rmtree = gn_rmtree
+    _patch_writers(write_target)
+    _patch_hub(log)
+
+
+def _patch_writers(write_target) -> None:
+    """torch.save and safetensors write from C++/Rust when given a path, bypassing open()."""
+    import importlib.util
+
+    import torch
+    import torch.serialization
+
+    real_save = torch.serialization.save
+
+    def gn_save(obj, f, *args, **kwargs):
+        if isinstance(f, (str, bytes, os.PathLike)):
+            f = write_target(f, copy_existing=False) or f
+        return real_save(obj, f, *args, **kwargs)
+
+    torch.save = torch.serialization.save = gn_save
+
+    if importlib.util.find_spec("safetensors") is not None:
+        import safetensors.torch as st
+
+        real_save_file = st.save_file
+
+        def gn_save_file(tensors, filename, *args, **kwargs):
+            return real_save_file(tensors, write_target(filename, copy_existing=False) or filename,
+                                  *args, **kwargs)
+
+        st.save_file = gn_save_file
+
+
+def _patch_hub(log: SideEffectLog) -> None:
+    import importlib.util
+
+    if importlib.util.find_spec("huggingface_hub") is None:
+        return
+    import huggingface_hub
+
+    def blocked(*args, **kwargs):
+        log.blocked.append("create_commit")
+        raise Blocked("upload to the Hugging Face Hub blocked during a goodnight probe")
+
+    huggingface_hub.HfApi.create_commit = blocked
+    for mod in (huggingface_hub, getattr(huggingface_hub, "hf_api", None)):
+        if mod is not None and hasattr(mod, "create_commit"):
+            mod.create_commit = blocked

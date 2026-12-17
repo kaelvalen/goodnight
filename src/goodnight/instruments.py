@@ -89,7 +89,7 @@ class Recorder:
         self._pending[id(optimizer)] = {
             "i": len(self.steps),
             "opt": self._opts.setdefault(id(optimizer), len(self._opts)),
-            "t": time.perf_counter() - self._t0,
+            "t": time.perf_counter() - self.t0,
             "loss": self._loss,
             "grads": grads,
             "none_grads": [self.param_names[id(p)] for p in live if p.grad is None],
@@ -109,7 +109,7 @@ class Recorder:
     # install / remove
 
     def __enter__(self):
-        self._t0 = time.perf_counter()
+        self.t0 = time.perf_counter()
         self._handles = [
             optimizer_hooks.register_optimizer_step_pre_hook(self._step_pre),
             optimizer_hooks.register_optimizer_step_post_hook(self._step_post),

@@ -1,0 +1,51 @@
+"""Start a probe subprocess and wait for it within its time share."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+GRACE_S = 10
+
+
+def run_probe(spec: dict, timeout_s: float) -> dict:
+    tmpdir = Path(spec["tmpdir"])
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    probe = spec["probe"]
+    spec_path = tmpdir / f"{probe}.spec.json"
+    spec_path.write_text(json.dumps(spec))
+    result_path = Path(spec["result"])
+    log_path = tmpdir / f"{probe}.log"
+    env = os.environ | {"WANDB_MODE": "disabled", "GOODNIGHT_PROBE": probe, "PYTHONDONTWRITEBYTECODE": "1"}
+    with open(log_path, "wb") as log:
+        proc = subprocess.Popen([sys.executable, "-m", "goodnight.runner", str(spec_path)],
+                                cwd=spec["target"]["cwd"], env=env, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.send_signal(signal.SIGTERM)  # the runner writes the steps it has, then exits
+            try:
+                proc.wait(timeout=GRACE_S)
+            except subprocess.TimeoutExpired:
+                pass
+        try:  # data loader workers and anything else the script started
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+    if result_path.exists():
+        result = json.loads(result_path.read_text())
+        if timed_out:
+            result["status"] = "timeout"
+        return result
+    tail = "\n".join(log_path.read_text(errors="replace").splitlines()[-20:])
+    return {"probe": probe, "status": "timeout" if timed_out else "crashed", "startup_s": None,
+            "wall_s": timeout_s if timed_out else 0.0, "steps": [],
+            "error": None if timed_out else {"type": "ProcessDied", "message": f"exit code {proc.returncode}",
+                                             "where": None, "tail": tail},
+            "side_effects": None}

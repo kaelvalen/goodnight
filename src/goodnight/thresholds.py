@@ -99,3 +99,12 @@ COVERAGE_MAX_LISTED = 10
 # WORK_AT_RISK_MAX_S are a warning.
 RUN_RISK_MIN_S = 1800
 WORK_AT_RISK_MAX_S = 3600
+
+# LR margin: LR_NORMAL_STEPS steps of the user's schedule, a LR_RAMP_STEPS-step linear ramp to
+# mult x peak, LR_HOLD_STEPS steps there. Diverged: a non-finite loss, or the median of the last 10
+# held losses above LR_DIVERGE_RATIO x the median of the last 5 normal ones. provisional
+LR_MULTS = (0.25, 1.0, 2.0)
+LR_NORMAL_STEPS = 10
+LR_RAMP_STEPS = 20
+LR_HOLD_STEPS = 30
+LR_DIVERGE_RATIO = 3.0

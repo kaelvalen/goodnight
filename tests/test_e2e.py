@@ -263,3 +263,14 @@ def test_work_at_risk_e2e(script):
     proc, rep = run_goodnight(str(script("healthy_onecycle_ckpt.py")))
     assert not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
     assert rep["forecast"]["ckpt_every_s"] and rep["forecast"]["eta_s"] > 1800, rep["forecast"]
+
+
+def test_lr_margin_e2e(script):
+    proc, rep = run_goodnight(str(script("broken_lr_peak.py")))
+    [f] = [f for f in rep["findings"] if f["id"] == "lr_margin"]
+    assert f["level"] == "WARN" and f["title"] == "Training diverges at the schedule's peak learning rate", proc.stdout
+    assert "peak learning rate 0.3, reached at step 1999" in f["evidence"], f
+    for name in ("healthy_param_groups.py", "healthy_warmup.py"):
+        proc, rep = run_goodnight(str(script(name)))
+        assert not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
+        assert "LR margin 2x" in rep["checked"]["probes"], proc.stdout

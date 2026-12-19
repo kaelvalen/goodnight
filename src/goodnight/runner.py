@@ -17,6 +17,7 @@ from . import thresholds as T
 from .instruments import Recorder, StopProbe
 from .trends import memory_limit, memory_now
 from .coverage import LineCounter
+from .margin import MarginDriver, diverged
 from .schedule import SchedulerTap, describe
 from .taps import LoaderTap, LossTap
 from .watch import ClampWatch, NanWatch, user_path
@@ -89,6 +90,17 @@ def _roundtrips(saves: list[dict], roots, main=None) -> list[dict]:
         row["path"] = s["real"]
         rows.append(row)
     return rows
+
+
+def _branch(mult: float, steps: list[dict], result: dict) -> dict:
+    n = T.LR_NORMAL_STEPS
+    losses = [s["loss"] for s in steps]
+    bad, why = diverged(losses[max(0, n - 5):n], losses[n:], T.LR_RAMP_STEPS)
+    e = result.get("error")
+    if not bad and result["status"] == "crashed" and e and len(steps) >= n:
+        bad, why = True, f"the script raised {e['type']}: {e['message']} at step {len(steps)}"
+    return {"mult": mult, "mode": "replay", "pre_loss": losses[n - 1] if len(losses) >= n else None,
+            "losses": losses[n:], "diverged": bad, "reason": why, "steps": len(steps)}
 
 
 def torch_anomaly(traces: list[str]) -> None:
@@ -199,6 +211,10 @@ def main(argv: list[str] | None = None) -> int:
         torch_anomaly(anomaly_traces)
     else:
         rec = Recorder(spec["steps"], loader, clamps, T.CLAMP_SAMPLE_STEPS, watch_compiled=probe == "eager")
+    driver = None
+    if probe == "lr_margin":
+        driver = MarginDriver(spec["mult"], spec.get("peak"), T.LR_NORMAL_STEPS, T.LR_RAMP_STEPS, T.LR_HOLD_STEPS)
+        rec.max_steps = T.LR_NORMAL_STEPS + T.LR_RAMP_STEPS + T.LR_HOLD_STEPS
     epoch_stop = {"hit": False}
     if probe == "overfit":
         loader.mode = "repeat"
@@ -232,6 +248,8 @@ def main(argv: list[str] | None = None) -> int:
         losses.install()
         scheds.install()
         lines.start()
+        if driver is not None:
+            driver.install()  # before the recorder's hooks: the step record shows the LR actually used
         with rec:
             if script:
                 sys.argv = [script, *target["args"]]
@@ -297,6 +315,8 @@ def main(argv: list[str] | None = None) -> int:
             result["measures"]["ended_by"] = ("epoch" if epoch_stop["hit"] else
                                               "steps" if len(rec.steps) >= spec["steps"] else result["status"])
             result["measures"]["roundtrip"] = _roundtrips(log.saves, rec.roots, log.main) if rec.steps else []
+        if driver is not None:
+            result["measures"]["branch"] = _branch(spec["mult"], rec.steps, result)
         if nan is not None:
             result["measures"]["origin"] = nan.origin or _backward_origin(result.get("error"), anomaly_traces,
                                                                           roots, len(rec.steps))

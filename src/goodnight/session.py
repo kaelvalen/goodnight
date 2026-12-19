@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import thresholds as T
-from .checks import analyze
+from .checks import analyze, margin_findings
 from .coverage import step_gated
 from .forecast import disk, forecast, judge
 from .findings import Finding
@@ -144,6 +144,37 @@ def _forecast(base: dict, results: list[dict]) -> tuple[dict, dict | None]:
     return fc, dsk
 
 
+def _margin(target: Target, base: dict, tmpdir: Path, t0: float, budget_s: float, startup: float,
+            results: list, ran: list, skipped_budget: list) -> list[Finding]:
+    opts = {s["opt"] for s in base["steps"]}
+    if len(opts) > 1:
+        return [Finding("UNSEEN", "lr_margin_not_applicable", "LR margin: the script has several optimizers")]
+    if all(s.get("lr") is None for s in base["steps"]):
+        return [Finding("UNSEEN", "lr_margin_not_applicable", "LR margin: no learning rate seen")]
+    schedule = (base.get("measures") or {}).get("schedule") or {}
+    scheduled = bool(schedule.get("kind")) and bool(schedule.get("peak"))
+    mults = T.LR_MULTS if scheduled else (2.0,)  # without a scheduler the baseline already ran at 1x
+    branches = []
+    for i, mult in enumerate(mults):
+        remaining = budget_s - (time.monotonic() - t0)
+        if remaining < 1.2 * startup + 20:
+            skipped_budget += [f"LR margin {m:g}x" for m in mults[i:]]
+            break
+        spec = _spec(target, f"lr_margin_{mult:g}", T.LR_NORMAL_STEPS + T.LR_RAMP_STEPS + T.LR_HOLD_STEPS, tmpdir)
+        spec |= {"probe": "lr_margin", "mult": mult, "peak": schedule.get("peak") if scheduled else None}
+        res = run_probe(spec, timeout_s=remaining)
+        res["key"] = f"lr_margin_{mult:g}"
+        results.append(res)
+        ran.append(f"LR margin {mult:g}x")
+        b = (res.get("measures") or {}).get("branch")
+        if not b:
+            break
+        branches.append(b)
+        if b["diverged"]:
+            break
+    return margin_findings(branches, schedule)
+
+
 def _step_gated(results: list[dict], target: Target) -> list[Finding]:
     counts: dict[str, dict[int, int]] = {}
     for res in results:
@@ -213,6 +244,8 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
             for f in analyze(res):
                 if not any(_same_crash(f, g) for g in findings):
                     findings.append(f)
+        if base["steps"] and not crashed:
+            findings += _margin(target, base, tmpdir, t0, budget_s, startup, results, ran, skipped_budget)
         findings += _step_gated(results, target)
         fc, dsk = _forecast(base, results)
         findings += judge(fc, dsk)
@@ -240,12 +273,13 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
         for side in sides:
             _remove_empty_dirs(side.get("created_dirs") or [])
 
-        protected = {"redirected": sum(len(s.get("redirected") or {}) for s in sides),
-                     "skipped_deletes": sum(len(s.get("skipped") or []) for s in sides),
-                     "blocked_uploads": sum(len(s.get("blocked") or []) for s in sides)}
+        # distinct files: every probe reruns the script and meets the same files again
+        protected = {"redirected": len(set().union(*(s.get("redirected") or {} for s in sides))),
+                     "skipped_deletes": len(set().union(*(s.get("skipped") or [] for s in sides))),
+                     "blocked_uploads": len(set().union(*(s.get("blocked") or [] for s in sides)))}
         checked = {"steps": len(base["steps"]), "wall_s": time.monotonic() - t0,
                    "startup_s": base.get("startup_s"), "probes": ran}
         return Report(target.label(), findings, protected, error, checked,
-                      {res["probe"]: res.get("measures") or {} for res in results}, fc)
+                      {res.get("key", res["probe"]): res.get("measures") or {} for res in results}, fc)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)

@@ -368,3 +368,29 @@ def _overfit(result: dict, m: dict) -> list[Finding]:
                          "a model that cannot memorize one batch usually has a bug: targets outside the output's range, "
                          "a detached output, or the wrong loss"))]
     return []
+
+
+def margin_findings(branches: list[dict], schedule: dict) -> list[Finding]:
+    """branches: lr_margin results in the order they ran (0.25x, 1x, 2x; it stops after a divergence)."""
+    by = {b["mult"]: b for b in branches}
+    if by.get(0.25, {}).get("diverged"):
+        return [Finding("UNSEEN", "lr_margin_inconclusive",
+                        "The learning-rate margin is inconclusive: even a quarter of the peak learning rate diverged "
+                        "from fresh weights",
+                        (f"at 0.25x: {by[0.25]['reason']}",
+                         "warmup may be what makes the peak safe; try goodnight --from-checkpoint with a later checkpoint"))]
+    scheduled = bool(schedule.get("kind")) and schedule.get("peak")
+    if scheduled:
+        where = (f"peak learning rate {schedule['peak'][0]:g}, reached at step {schedule['peak_at']}",)
+        at = "the peak"
+    else:
+        where = ("no scheduler: the learning rate the script set",)
+        at = "its learning rate"
+    if by.get(1.0, {}).get("diverged"):
+        title = ("Training diverges at the schedule's peak learning rate" if scheduled
+                 else "Training diverges at its learning rate")
+        return [Finding("WARN", "lr_margin", title, where + (f"at 1x: {by[1.0]['reason']}",))]
+    if by.get(2.0, {}).get("diverged"):
+        return [Finding("WARN", "lr_margin", f"Thin learning-rate margin: stable at {at}, diverges at 2x",
+                        where + (f"at 2x: {by[2.0]['reason']}",))]
+    return []

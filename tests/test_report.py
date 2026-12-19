@@ -45,3 +45,17 @@ def test_report_eta():
                forecast={"total": 20000, "total_from": "OneCycleLR", "step_s": 1.2, "eta_s": 24000.0, "ckpt_every_s": None})
     text = render_text(r).splitlines()
     assert text[-2] == "The full run: 20000 steps (OneCycleLR), about 6h40m." and text[-1] == "Safe to sleep."
+
+
+def test_report_silenced_lines(tmp_path):
+    silenced = [Finding("WARN", "grad_dead", "x"), Finding("UNSEEN", "no_checkpoint", "y"), Finding("WARN", "grad_dead", "z")]
+    r = Report("t.py", [], {}, checked={"steps": 50, "wall_s": 60.0, "startup_s": 1.0},
+               silenced=silenced, refused=[{"id": "crash"}], config="pyproject.toml")
+    text = render_text(r)
+    assert "Silenced by pyproject.toml: 3 (grad_dead, no_checkpoint)" in text
+    assert "pyproject.toml asks to silence crash, a FAIL: goodnight does not silence facts" in text
+    assert text.index("Silenced by") < text.index("Checked")
+    _, js = write_files(r, tmp_path)
+    data = json.loads(js.read_text())
+    assert [f["id"] for f in data["silenced"]] == ["grad_dead", "no_checkpoint", "grad_dead"]
+    assert data["refused"] == [{"id": "crash"}]

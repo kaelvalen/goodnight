@@ -16,6 +16,9 @@ from .checks import analyze, margin_findings, step_seconds
 from .coverage import step_gated
 from .forecast import disk, forecast, judge
 from .findings import Finding
+from .config import ConfigError
+from .config import apply as apply_config
+from .config import load as load_config
 from .interpreter import check as check_python
 from .launch import run_probe
 from .report import Report
@@ -256,10 +259,23 @@ def _step_gated(results: list[dict], target: Target) -> list[Finding]:
                     f"{rel(first['file'])}:{first['line']}")]
 
 
+def _shown(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    try:
+        return str(path.relative_to(Path.cwd()))
+    except ValueError:
+        return str(path)
+
+
 def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) -> Report:
     t0 = time.monotonic()
     if target.python and (err := check_python(target.python, target.python_how)):
         return Report(target.label(), [], goodnight_error=err)
+    try:
+        rules, config_path = load_config(target.script.resolve().parent if target.script else target.cwd.resolve())
+    except ConfigError as e:
+        return Report(target.label(), [], goodnight_error=str(e))
     exempt = default_exempt()
     roots = _backstop_roots(target)
     before: dict = {}
@@ -340,7 +356,9 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
                    "startup_s": base.get("startup_s"), "probes": ran}
         if target.python and os.path.abspath(target.python) != os.path.abspath(sys.executable):  # a venv is its path
             checked["python"] = target.python
+        findings, silenced, refused = apply_config(findings, rules)
         return Report(target.label(), findings, protected, error, checked,
-                      {res.get("key", res["probe"]): res.get("measures") or {} for res in results}, fc)
+                      {res.get("key", res["probe"]): res.get("measures") or {} for res in results}, fc,
+                      silenced, refused, _shown(config_path))
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)

@@ -19,6 +19,9 @@ class Report:
     checked: dict | None = None  # steps, wall_s, startup_s of the baseline: what the verdict rests on
     probes: dict[str, dict] = field(default_factory=dict)  # raw measures per probe, for calibration
     forecast: dict | None = None  # the full run: total, total_from, step_s, eta_s, ckpt_every_s
+    silenced: list[Finding] = field(default_factory=list)  # by the owner's ignore rules
+    refused: list[dict] = field(default_factory=list)  # ignore rules that name a FAIL
+    config: str | None = None  # the file the rules came from
 
 
 def verdict(r: Report) -> str:
@@ -67,6 +70,10 @@ def render_text(r: Report) -> str:
         lines += [r.goodnight_error, ""]
     if (p := _protection_line(r.protected)):
         lines += [p, ""]
+    if r.silenced:
+        ids = ", ".join(dict.fromkeys(f.id for f in r.silenced))
+        lines.append(f"Silenced by {r.config}: {len(r.silenced)} ({ids})")
+    lines += [f"{r.config} asks to silence {rule['id']}, a FAIL: goodnight does not silence facts" for rule in r.refused]
     if r.checked and r.checked.get("steps"):
         c = r.checked
         startup = f" (startup {_duration(c['startup_s'])})" if c.get("startup_s") is not None else ""
@@ -96,5 +103,7 @@ def write_files(r: Report, directory: Path) -> tuple[Path, Path]:
         "checked": r.checked,
         "probes": r.probes,
         "forecast": r.forecast,
+        "silenced": [f.to_dict() for f in r.silenced],
+        "refused": r.refused,
     }, indent=2) + "\n")
     return md, js

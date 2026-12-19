@@ -1,5 +1,6 @@
 """Hooks that watch a training loop from the outside: optimizer steps, the loss, the model."""
 
+import inspect
 import time
 from collections import Counter, defaultdict
 
@@ -27,6 +28,16 @@ def name_params(roots: list[torch.nn.Module], params: list[torch.Tensor]) -> dic
     for i, p in enumerate(params):
         names.setdefault(id(p), f"param[{i}] ({', '.join(map(str, p.shape))})")
     return names
+
+
+def _named_inputs(module, args, kwargs) -> dict[str, torch.Tensor]:
+    """Floating tensor arguments that are data (not requiring grad), by forward parameter name."""
+    try:
+        bound = inspect.signature(module.forward).bind_partial(*args, **kwargs).arguments
+    except (TypeError, ValueError):
+        bound = {f"arg{i}": a for i, a in enumerate(args)} | dict(kwargs)
+    return {k: v for k, v in bound.items()
+            if isinstance(v, torch.Tensor) and v.is_floating_point() and not v.requires_grad and v.dim() >= 1}
 
 
 def _grad_stats(grads: list[torch.Tensor]) -> list[tuple[float, float]]:
@@ -58,13 +69,41 @@ class Recorder:
         self._pending: dict[int, dict] = {}
         self._handles: list = []
         self._restore: list = []
+        # model inputs, from each root's first call in a step
+        self.samples: list[tuple[int, dict[str, torch.Tensor]]] = []  # (step, inputs) of the first 2 steps
+        self.last_call: tuple | None = None  # (root, args, kwargs) of the latest step
+        self.channels: dict[str, list] = {}  # input name -> [min per channel, max per channel, samples]
+        self._captured_step = -1
 
     # hooks
 
     def _fwd_pre(self, module, args):
         if self._depth == 0 and not any(r is module for r in self.roots):
             self.roots.append(module)
+            # global hooks get no kwargs; a hook of the root's own does (from its next call on)
+            self._handles.append(module.register_forward_pre_hook(self._root_call, with_kwargs=True))
         self._depth += 1
+
+    def _root_call(self, module, args, kwargs):
+        step = len(self.steps)
+        if self._depth != 1 or step == self._captured_step or next(module.parameters(), None) is None:
+            return None
+        self._captured_step = step
+        self.last_call = (module, args, kwargs)
+        inputs = _named_inputs(module, args, kwargs)
+        if len(self.samples) < 2:
+            self.samples.append((step, inputs))
+        from .post import channel_minmax
+        for name, t in inputs.items():
+            mm = None if t.dim() == 3 else channel_minmax(t)  # 3-D: [B, C, L] and [B, T, D] look alike
+            if mm is None:
+                continue
+            acc = self.channels.get(name)
+            if acc is None or acc[0].shape != mm[0].shape:
+                self.channels[name] = [mm[0], mm[1], t.shape[0]]
+            else:
+                acc[0], acc[1], acc[2] = torch.minimum(acc[0], mm[0]), torch.maximum(acc[1], mm[1]), acc[2] + t.shape[0]
+        return None
 
     def _fwd_post(self, module, args, output):
         self._depth = max(0, self._depth - 1)

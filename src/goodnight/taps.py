@@ -120,6 +120,7 @@ class LossTap:
         self.step_of = step_of
         self.calls: list[dict] = []
         self.last_target: torch.Tensor | None = None
+        self.targets: dict[int, torch.Tensor] = {}  # first target of each of the first steps
         self._per_step: dict[int, int] = {}
         self._restore: list = []
 
@@ -141,6 +142,8 @@ class LossTap:
                            "smoothing": float(kwargs.get("label_smoothing", 0.0) or 0.0)})
         if isinstance(target, torch.Tensor):
             self.last_target = target
+            if step < 4:
+                self.targets.setdefault(step, target)
 
     def install(self) -> None:
         for name in LOSS_FNS:

@@ -11,3 +11,18 @@ INITIAL_LOSS_MIN_EXCESS = 1.0
 LOADER_SHARE = 0.5
 LOADER_MIN_WAIT_S = 0.02
 LOADER_SKIP_FIRST = 5
+
+# Constant input channel: reported only after this many samples went through the model. provisional
+CONSTANT_MIN_SAMPLES = 256
+
+# Leak: R^2 of a closed-form linear map from one input channel alone to the target. 0.99 is the
+# spec's value. Fewer aligned elements than LEAK_MIN_ELEMENTS are not fitted.
+LEAK_R2 = 0.99
+LEAK_MIN_ELEMENTS = 100
+
+# Train vs eval: relative difference of outputs on the same batch, dropout off in both. provisional
+TRAIN_EVAL_REL_DIFF = 0.2  # provisional: broken_bn_tiny_batch 0.40, healthy_bn_dropout 0.028 (2026-12-19)
+
+# Data tail: samples read at random indices plus the last 8, within a time cap.
+TAIL_SAMPLES = 64
+TAIL_SECONDS = 30

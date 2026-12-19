@@ -146,3 +146,18 @@ def test_task2_healthy(script, name):
     proc, rep = run_goodnight(str(script(name)))
     assert proc.returncode == 0 and not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
     assert rep["probes"]["baseline"]["loss_fn"]["fn"] == "cross_entropy"
+
+
+@pytest.mark.parametrize("name,level,fid", [("broken_leak_channel.py", "WARN", "leak"),
+                                            ("broken_zero_channel.py", "WARN", "constant_input"),
+                                            ("broken_tail_sample.py", "WARN", "tail_nonfinite"),
+                                            ("broken_bn_tiny_batch.py", "WARN", "train_eval")])
+def test_task3_findings(script, name, level, fid):
+    proc, rep = run_goodnight(str(script(name)))
+    assert fid in [f["id"] for f in rep["findings"] if f["level"] == level], proc.stdout
+
+
+@pytest.mark.parametrize("name", ["healthy_autoencoder.py", "healthy_bn_dropout.py"])
+def test_task3_healthy(script, name):
+    proc, rep = run_goodnight(str(script(name)))
+    assert proc.returncode == 0 and not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout

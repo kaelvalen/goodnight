@@ -10,6 +10,8 @@ import time
 import traceback
 from pathlib import Path
 
+from . import post
+from . import thresholds as T
 from .instruments import Recorder, StopProbe
 from .taps import LoaderTap, LossTap
 from .sandbox import Policy, SideEffectLog, default_exempt, install
@@ -60,6 +62,62 @@ def _measures(rec: Recorder, loader: LoaderTap, losses: LossTap) -> dict:
         m["loader"] = {"wait_s": [s["wait"] or 0.0 for s in rec.steps],
                        "step_s": [b - a for a, b in zip([0.0] + ts, ts)]}
     return m
+
+
+def _post(rec: Recorder, loader: LoaderTap, losses: LossTap) -> dict:
+    """Checks on the live model and data after the last step. A goodnight error here is never a finding."""
+    out: dict = {}
+
+    def guarded(key, fn):
+        try:
+            out[key] = fn()
+        except Exception as e:  # noqa: BLE001
+            out[key] = {"skipped": f"goodnight error: {type(e).__name__}: {e}"}
+
+    def tail():
+        ds = loader.datasets.get(loader.train_loader_id) if loader.train_loader_id is not None else None
+        if ds is None:
+            return {"skipped": "no DataLoader fed the training steps"}
+        return post.tail(ds, T.TAIL_SAMPLES, T.TAIL_SECONDS)
+
+    def inputs():
+        constant = []
+        samples = 0
+        for name, (lo, hi, n) in rec.channels.items():
+            samples = max(samples, n)
+            for c in (lo == hi).nonzero().flatten().tolist():
+                constant.append({"arg": name, "channel": c, "value": float(lo[c]), "samples": n})
+        return {"samples": samples, "constant": constant}
+
+    def leak():
+        best: dict[tuple, dict] = {}
+        pairs = [(inp, losses.targets[s]) for s, inp in rec.samples if s in losses.targets]
+        if not pairs:
+            return {"skipped": "no target seen in a loss function"}
+        for inp, target in pairs:
+            rows = post.leak(inp, target)
+            if isinstance(rows, dict):
+                return rows
+            for r in rows:  # the lower R^2 of the two steps: a leak holds in every batch
+                k = (r["arg"], r["channel"])
+                if k not in best or r["r2"] < best[k]["r2"]:
+                    best[k] = r
+        return list(best.values())
+
+    def train_eval():
+        models = [r for r in rec.roots if next(r.parameters(), None) is not None]
+        if len(models) != 1:
+            return {"skipped": "several models" if models else "no model call seen"}
+        if rec.last_call is None:
+            return {"skipped": "no model call seen"}
+        return post.train_eval(*rec.last_call)
+
+    try:
+        for key, fn in (("tail", tail), ("inputs", inputs), ("leak", leak), ("train_eval", train_eval)):
+            guarded(key, fn)  # train_eval last: it changes BatchNorm statistics
+    except BaseException:  # noqa: BLE001  SIGTERM during the post checks: keep what was measured
+        pass
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -122,6 +180,8 @@ def main(argv: list[str] | None = None) -> int:
             result["startup_s"] = (rec.t0 - t_start) + rec.steps[0]["t"]
         result["side_effects"] = log.to_dict()
         result["measures"] = _measures(rec, loader, losses)
+        if result["status"] in ("done", "finished") and not stopping["timeout"]:
+            result["measures"] |= _post(rec, loader, losses)
         with real_open(spec["result"], "w") as f:
             json.dump(result, f)
     return 0

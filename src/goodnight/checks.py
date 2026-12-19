@@ -104,10 +104,78 @@ def _loader(m: dict) -> list[Finding]:
     return []
 
 
+def _skipped(v) -> str | None:
+    return v.get("skipped") if isinstance(v, dict) else None
+
+
+def _tail(m: dict) -> list[Finding]:
+    t = m.get("tail")
+    if not t or _skipped(t):
+        return []
+    out = []
+    if t["errors"]:
+        e = t["errors"][0]
+        more = tuple(f"also fails: sample {x['index']} ({x['type']})" for x in t["errors"][1:6])
+        out.append(Finding("FAIL", "tail_error",
+                           f"Sample {e['index']} of the training dataset fails to load: {e['type']}: {e['message']}",
+                           more + (f"goodnight read {t['checked']} samples, the last ones included; "
+                                   "the run would crash when it reaches this one",)))
+    if t["nonfinite"]:
+        idx = ", ".join(map(str, sorted(t["nonfinite"])[:10]))
+        out.append(Finding("WARN", "tail_nonfinite", "Samples of the training dataset hold NaN or inf",
+                           (f"sample indices: {idx}",
+                            "unless NaN marks missing values on purpose, the loss turns NaN when training reaches them")))
+    return out
+
+
+def _inputs(m: dict) -> list[Finding]:
+    inp = m.get("inputs")
+    if not inp:
+        return []
+    out = []
+    for row in inp["constant"]:
+        n = row.get("samples", inp["samples"])
+        if n >= T.CONSTANT_MIN_SAMPLES:
+            out.append(Finding("WARN", "constant_input",
+                               f"Input {row['arg']} channel {row['channel']} never varied in {n} samples (always {row['value']:g})",
+                               ("if it varies at deploy time the model has never seen it",)))
+    return out
+
+
+def _leak(m: dict) -> list[Finding]:
+    rows = m.get("leak")
+    if not isinstance(rows, list):
+        return []
+    return [Finding("WARN", "leak", f"Input {r['arg']} channel {r['channel']} predicts the target on its own",
+                    (f"input {r['arg']} channel {r['channel']} predicts the target alone (R^2 = {r['r2']:.4f})",
+                     "a linear map from this one channel fits the target: if the target leaked into the input, "
+                     "the model learns to copy it"))
+            for r in rows if r["r2"] >= T.LEAK_R2]
+
+
+def _train_eval(m: dict) -> list[Finding]:
+    te = m.get("train_eval")
+    if not te or _skipped(te) or te["rel_diff"] < T.TRAIN_EVAL_REL_DIFF:
+        return []
+    return [Finding("WARN", "train_eval", "The model gives very different outputs in train() and eval() mode",
+                    (f"outputs differ by {te['rel_diff']:.0%} between train() and eval() on the same batch (dropout off)",
+                     "usually BatchNorm with tiny batches, or running statistics that do not match the data"))]
+
+
+SKIP_LABELS = {"tail": "data tail", "leak": "leak", "train_eval": "train vs eval"}
+
+
+def _not_checked(m: dict) -> list[Finding]:
+    parts = [f"{label} ({_skipped(m[k])})" for k, label in SKIP_LABELS.items() if _skipped(m.get(k))]
+    return [Finding("UNSEEN", "not_checked", "Not checked: " + ", ".join(parts))] if parts else []
+
+
 def analyze_baseline(result: dict) -> list[Finding]:
     steps = result.get("steps") or []
     m = result.get("measures") or {}
-    findings = _crash(result) + _nonfinite(steps) + _dead(steps) + _initial_loss(m) + _loader(m)
+    findings = (_crash(result) + _nonfinite(steps) + _dead(steps) + _tail(m) + _initial_loss(m) + _loader(m)
+                + _inputs(m) + _leak(m) + _train_eval(m) + _not_checked(m))
+    findings.sort(key=lambda f: ("FAIL", "WARN", "UNSEEN").index(f.level))
     if not steps and result["status"] in ("done", "finished"):
         findings.append(Finding("UNSEEN", "no_steps", "goodnight saw no optimizer step; nothing was checked"))
     return findings

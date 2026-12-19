@@ -99,3 +99,24 @@ def test_loader_bottleneck_warn():
     assert (f.level, f.id) == ("WARN", "loader_bottleneck")
     assert "the training loop waited for data 80% of the time (0.080 s of 0.100 s per step)" in f.evidence
     assert analyze_baseline(with_measures(steps, loader={"wait_s": [0.001] * 20, "step_s": [0.002] * 20})) == []
+
+
+def test_input_checks_judged():
+    steps = [step(i, 1.0) for i in range(5)]
+    const = {"samples": 300, "constant": [{"arg": "x", "channel": 1, "value": 0.0}]}
+    [f] = analyze_baseline(with_measures(steps, inputs=const))
+    assert (f.level, f.id) == ("WARN", "constant_input") and "x channel 1" in f.title and "always 0" in f.title
+    assert analyze_baseline(with_measures(steps, inputs=const | {"samples": 100})) == []
+    [f] = analyze_baseline(with_measures(steps, leak=[{"arg": "x", "channel": 2, "r2": 0.9993},
+                                                      {"arg": "x", "channel": 0, "r2": 0.2}]))
+    assert f.id == "leak" and "input x channel 2 predicts the target alone (R^2 = 0.9993)" in f.evidence
+    [f] = analyze_baseline(with_measures(steps, train_eval={"rel_diff": 1.4}))
+    assert f.id == "train_eval" and "outputs differ by 140% between train() and eval() on the same batch (dropout off)" in f.evidence
+    fs = analyze_baseline(with_measures(steps, tail={"checked": 64, "nonfinite": [98, 97],
+                                                     "errors": [{"index": 99, "type": "ValueError", "message": "bad file"}]}))
+    assert [(f.level, f.id) for f in fs] == [("FAIL", "tail_error"), ("WARN", "tail_nonfinite")]
+    assert fs[0].title == "Sample 99 of the training dataset fails to load: ValueError: bad file"
+    [f] = analyze_baseline(with_measures(steps, tail={"skipped": "iterable dataset"},
+                                         leak={"skipped": "no target seen in a loss function"}))
+    assert (f.level, f.id) == ("UNSEEN", "not_checked")
+    assert f.title == "Not checked: data tail (iterable dataset), leak (no target seen in a loss function)"

@@ -12,6 +12,7 @@ from typing import Callable
 
 from . import thresholds as T
 from .checks import analyze
+from .coverage import step_gated
 from .findings import Finding
 from .launch import run_probe
 from .report import Report
@@ -115,6 +116,33 @@ def _same_crash(a: Finding, b: Finding) -> bool:
     return a.id == b.id == "crash" and a.where == b.where and a.title.split(": ", 1)[-1] == b.title.split(": ", 1)[-1]
 
 
+def _step_gated(results: list[dict], target: Target) -> list[Finding]:
+    counts: dict[str, dict[int, int]] = {}
+    for res in results:
+        for path, lines in ((res.get("measures") or {}).get("coverage") or {}).items():
+            mine = counts.setdefault(path, {})
+            for line, n in lines.items():
+                mine[int(line)] = mine.get(int(line), 0) + n
+    items = step_gated(counts)
+    if not items:
+        return []
+    base = target.script.resolve().parent if target.script else target.cwd.resolve()
+
+    def rel(p):
+        try:
+            return str(Path(p).relative_to(base))
+        except ValueError:
+            return p
+
+    first = items[0]
+    return [Finding("UNSEEN", "step_gated",
+                    f"Code that never ran in {first['hits']} iterations: {rel(first['file'])}:{first['line']} {first['test']}",
+                    tuple(f"{rel(i['file'])}:{i['line']} {i['test']} never ran in {i['hits']} iterations, not tested"
+                          for i in items[:T.COVERAGE_MAX_LISTED])
+                    + ((f"and {len(items) - T.COVERAGE_MAX_LISTED} more",) if len(items) > T.COVERAGE_MAX_LISTED else ()),
+                    f"{rel(first['file'])}:{first['line']}")]
+
+
 def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) -> Report:
     t0 = time.monotonic()
     exempt = default_exempt()
@@ -157,6 +185,7 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
             for f in analyze(res):
                 if not any(_same_crash(f, g) for g in findings):
                     findings.append(f)
+        findings += _step_gated(results, target)
         if skipped_crash:
             findings.append(Finding("UNSEEN", "probes_skipped", "Other probes were not run because the baseline crashed",
                                     tuple(skipped_crash)))

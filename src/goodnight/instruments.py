@@ -94,6 +94,7 @@ class Recorder:
         self.watch_compiled = watch_compiled  # False: compiled code makes a Python mode meaningless
         self.watched_steps = 0
         self.compiled = False
+        self.on_compile = None  # called once when the script first compiles
         self._watch_on = False
         self.loader = loader  # a LoaderTap, when one is installed
         self.steps: list[dict] = []
@@ -213,6 +214,11 @@ class Recorder:
             self._watch_on = True
             self.watched_steps += 1
 
+    def _compiling(self):
+        if not self.compiled and self.on_compile is not None:
+            self.on_compile()
+        self.compiled = True
+
     def _watch_off(self):
         if self._watch_on:
             self._watch_on = False
@@ -251,7 +257,7 @@ class Recorder:
         real_compile = torch.compile
 
         def compile_(*args, **kwargs):
-            self.compiled = True
+            self._compiling()
             return real_compile(*args, **kwargs)
 
         torch.compile = compile_
@@ -260,7 +266,7 @@ class Recorder:
             real_module_compile = torch.nn.Module.compile
 
             def module_compile(module, *args, **kwargs):
-                self.compiled = True
+                self._compiling()
                 return real_module_compile(module, *args, **kwargs)
 
             torch.nn.Module.compile = module_compile

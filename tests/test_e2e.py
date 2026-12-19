@@ -246,3 +246,11 @@ def test_amp_that_settles_is_quiet(script):
     proc, rep = run_goodnight(str(script("healthy_amp_settles.py")))
     assert not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
     assert any(r[2] < r[1] for r in rep["probes"]["baseline"]["scaler"]), rep["probes"]["baseline"]["scaler"][:5]
+
+
+def test_step_gated_listed(script):
+    proc, rep = run_goodnight(str(script("broken_step_gated.py")))
+    [f] = [f for f in rep["findings"] if f["id"] == "step_gated"]
+    assert f["level"] == "UNSEEN" and f["where"] == "broken_step_gated.py:16" and "if it > 1500:" in f["title"], f
+    proc, rep = run_goodnight(str(script("healthy_classifier.py")))
+    assert "step_gated" not in [f["id"] for f in rep["findings"]], proc.stdout

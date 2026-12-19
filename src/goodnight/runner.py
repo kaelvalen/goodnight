@@ -16,6 +16,7 @@ from . import ckpt, post
 from . import thresholds as T
 from .instruments import Recorder, StopProbe
 from .trends import memory_limit, memory_now
+from .coverage import LineCounter
 from .schedule import SchedulerTap, describe
 from .taps import LoaderTap, LossTap
 from .watch import ClampWatch, NanWatch, user_path
@@ -212,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
         loader.on_new_epoch = new_epoch
     losses = LossTap(lambda: len(rec.steps))
     scheds = SchedulerTap()
+    lines = LineCounter(roots)
+    rec.on_compile = lines.stop  # the eager probe covers compiled code
     result: dict = {"probe": spec["probe"], "status": "crashed", "startup_s": None, "wall_s": 0.0,
                     "steps": [], "error": None, "side_effects": None, "measures": {}}
     stopping = {"timeout": False}
@@ -227,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         loader.install()
         losses.install()
         scheds.install()
+        lines.start()
         with rec:
             if script:
                 sys.argv = [script, *target["args"]]
@@ -254,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
                                "tail": _tail(e)}
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        lines.stop()
         result["steps"] = rec.steps
         result["wall_s"] = time.perf_counter() - t_start
         if rec.steps:
@@ -262,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
         result["measures"] = _measures(rec, loader, losses)
         result["measures"]["compiled"] = rec.compiled
         result["measures"]["scaler"] = rec.scaler
+        result["measures"]["coverage"] = lines.counts
         if probe == "baseline":
             series = [[s["i"], s["mem"]] for s in rec.steps if s["mem"] is not None]
             kind = memory_now()[0]

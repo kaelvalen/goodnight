@@ -21,4 +21,4 @@ def test_healthy_is_quiet(script, name):
 def test_broken_is_caught(script, name):
     expect = (SCRIPTS / name).read_text().splitlines()[0].removeprefix("# expect:").strip()
     proc, rep = run_goodnight(str(script(name)))
-    assert expect in [f["id"] for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
+    assert expect in [f["id"] for f in rep["findings"]], proc.stdout  # step_gated is UNSEEN

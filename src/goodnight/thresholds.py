@@ -88,3 +88,9 @@ SCALER_MIN_SCALE = 1.0
 # float16 activations: max |value| on the sampled steps against the largest float16. provisional
 FP16_LIMIT = 65504
 FP16_NEAR = 0.25
+
+# Coverage: an `if` inside a loop whose test ran at least COVERAGE_MIN_HITS times and whose body never
+# ran is listed (UNSEEN), the first COVERAGE_MAX_LISTED by file and line. Counting stops at the cap.
+COVERAGE_MIN_HITS = 10
+COVERAGE_CAP = 50
+COVERAGE_MAX_LISTED = 10

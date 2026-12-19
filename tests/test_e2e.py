@@ -285,7 +285,8 @@ def test_cli_from_checkpoint(tmp_path):
 def test_margin_snapshot_when_startup_is_slow(script):
     from goodnight.session import Target, run_session
     s = script("healthy_slow_startup.py")
-    rep = run_session(Target(s, None, [], s.parent), budget_s=120)
+    # no DataLoader: only the margin follows the baseline. ~70 s left: three 25 s replays (90 s) do not fit, one run does
+    rep = run_session(Target(s, None, [], s.parent), budget_s=100)
     levels = {f.id: f.level for f in rep.findings}
     assert levels.get("lr_margin_snapshot") == "UNSEEN", rep.findings
     assert not [f for f in rep.findings if f.level in ("FAIL", "WARN")], rep.findings

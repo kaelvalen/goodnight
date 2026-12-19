@@ -45,3 +45,10 @@ def test_foreign_inductor_symlink_is_not_trusted(tmp_path, monkeypatch):
 def test_tempfile_first_use_inside_probe_does_not_deadlock(script, tmp_path):
     r = run_probe(spec_for(script("tempdir_first.py"), tmp_path), 30)
     assert r["status"] == "done", r["status"]
+
+
+def test_repository_push_blocked(script, tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", str(FAKES))
+    s = script("hub_repository.py")
+    r = run_probe(spec_for(s, tmp_path), 120)
+    assert r["error"]["type"] == "Blocked" and not (s.parent / "UPLOADED").exists()

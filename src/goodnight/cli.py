@@ -31,7 +31,9 @@ def _parse(argv: list[str]) -> tuple[Target, int, Path | None]:
         if a in ("-h", "--help"):
             print(USAGE)
             raise SystemExit(0)
-        if a in ("--budget", "--report-dir") and i + 1 < len(argv):
+        if a in ("--budget", "--report-dir") and i + 1 >= len(argv):
+            raise ValueError(f"{a} needs a value, like {'8m' if a == '--budget' else './reports'}")
+        if a in ("--budget", "--report-dir"):
             if a == "--budget":
                 budget = argv[i + 1]
             else:

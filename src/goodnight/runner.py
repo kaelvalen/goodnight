@@ -37,6 +37,16 @@ def _tail(exc: BaseException) -> str:
     return "\n".join(text.splitlines()[-20:])
 
 
+def _raised_while_stopping(e: BaseException) -> bool:
+    seen = set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if isinstance(e, StopProbe):
+            return True
+        e = e.__context__
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     real_open = builtins.open
@@ -78,8 +88,13 @@ def main(argv: list[str] | None = None) -> int:
             result["error"] = {"type": "SystemExit", "message": f"exit code {e.code}",
                                "where": _where(e, roots), "tail": ""}
     except BaseException as e:  # the script's own failure is the finding
-        result["error"] = {"type": type(e).__name__, "message": str(e), "where": _where(e, roots),
-                           "tail": _tail(e)}
+        if _raised_while_stopping(e):  # user cleanup code failing while StopProbe unwound the script
+            result["status"] = "timeout" if stopping["timeout"] else "done"
+            result["error"] = {"type": type(e).__name__, "message": str(e), "where": _where(e, roots),
+                               "tail": _tail(e), "during_stop": True}
+        else:
+            result["error"] = {"type": type(e).__name__, "message": str(e), "where": _where(e, roots),
+                               "tail": _tail(e)}
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         result["steps"] = rec.steps

@@ -24,3 +24,17 @@ _api = HfApi()
 create_commit = _api.create_commit
 create_repo = _api.create_repo
 model_info = _api.model_info
+
+
+class Repository:  # legacy git-based API
+    def __init__(self, local_dir, *args, **kwargs):
+        self.local_dir = local_dir
+
+    def push_to_hub(self, *args, **kwargs):
+        _mark("UPLOADED")
+
+    def git_push(self, *args, **kwargs):
+        _mark("UPLOADED")
+
+    def git_commit(self, *args, **kwargs):
+        _mark("COMMITTED")

@@ -331,3 +331,7 @@ def _patch_hub(log: SideEffectLog) -> None:
         for name, obj in list(vars(mod).items()) if mod is not None else ():
             if inspect.ismethod(obj) and isinstance(obj.__self__, api) and writes(name):
                 setattr(mod, name, make_blocked(name))
+    repo = getattr(huggingface_hub, "Repository", None)  # legacy git API, gone in new versions
+    for name in ("push_to_hub", "git_push", "git_commit"):
+        if repo is not None and hasattr(repo, name):
+            setattr(repo, name, make_blocked(f"Repository.{name}"))

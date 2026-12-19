@@ -17,6 +17,10 @@ def _crash(result: dict) -> list[Finding]:
     if status == "timeout":
         return [Finding("UNSEEN", "probe_timeout",
                         f"The baseline ran out of time after {len(result['steps'])} steps; later steps were not checked")]
+    if error and error.get("during_stop"):
+        return [Finding("UNSEEN", "cleanup_raised",
+                        f"The script's cleanup code raised after goodnight stopped it: {error['type']}: {error['message']}",
+                        (), error.get("where"))]
     if status != "crashed" or not error:
         return []
     if error["type"] == "Blocked":
@@ -49,17 +53,22 @@ def _dead(steps: list[dict]) -> list[Finding]:
     for s in steps:
         by_opt[s["opt"]].append(s)
     dead: list[str] = []
+    short: list[int] = []
     for records in by_opt.values():
         if len(records) < MIN_RECORDS_FOR_DEAD:
+            short.append(len(records))
             continue
         names = {n for r in records for n in (*r["grads"], *r["none_grads"])}
         for n in sorted(names):
             if all(n in r["none_grads"] or (n in r["grads"] and r["grads"][n][1] == 1.0) for r in records):
                 dead.append(n)
+    out = [Finding("UNSEEN", "dead_param_short",
+                   f"The dead-parameter check needs {MIN_RECORDS_FOR_DEAD} steps per optimizer and saw {min(short)}")
+           ] if short else []
     if not dead:
-        return []
+        return out
     n = len(dead)
-    return [Finding("FAIL", "dead_param",
+    return out + [Finding("FAIL", "dead_param",
                     f"{n} trainable parameter{'s' if n > 1 else ''} never got a gradient in {len(steps)} steps",
                     tuple(dead[:20]) + ((f"... and {n - 20} more",) if n > 20 else ()))]
 

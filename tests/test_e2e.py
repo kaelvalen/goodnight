@@ -126,3 +126,10 @@ def test_python_floor_is_311():  # 3.10 is end of life and its pathlib bypasses 
     from pathlib import Path
     meta = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
     assert meta["project"]["requires-python"] == ">=3.11"
+
+
+def test_budget_without_value(tmp_path):
+    import subprocess
+    import sys
+    proc = subprocess.run([sys.executable, "-m", "goodnight.cli", "--budget"], capture_output=True, text=True)
+    assert proc.returncode == 2 and "--budget needs a value, like 8m" in proc.stderr

@@ -19,7 +19,14 @@ def test_dead_param_needs_three_records_of_its_optimizer():
     steps = [step(i, 1.0, grads={"a": [1.0, 0.0], "head.weight": [0.0, 1.0]}) for i in range(3)]
     [f] = analyze_baseline(result("done", steps))
     assert (f.level, f.id) == ("FAIL", "dead_param") and "head.weight" in "".join(f.evidence)
-    assert analyze_baseline(result("done", steps[:2])) == []
+    [short] = analyze_baseline(result("done", steps[:2]))
+    assert (short.level, short.id) == ("UNSEEN", "dead_param_short")
+
+
+def test_dead_check_needs_three_records():
+    [f] = analyze_baseline(result("done", [step(0, 1.0), step(1, 1.0)]))
+    assert (f.level, f.id) == ("UNSEEN", "dead_param_short")
+    assert "3 steps per optimizer" in f.title and "saw 2" in f.title
 
 
 def test_dead_param_is_per_optimizer():  # GAN: G's params are absent from D's records, not dead
@@ -47,7 +54,7 @@ def test_first_nonfinite_is_reported_once():
 
 def test_nonfinite_gradient_names_the_parameter():
     steps = [step(0, 1.0), step(1, 1.0, nonfinite=("dec.bias",))]
-    [f] = analyze_baseline(result("done", steps))
+    [f] = [x for x in analyze_baseline(result("done", steps)) if x.id == "nonfinite"]
     assert f.id == "nonfinite" and "dec.bias" in f.title + "".join(f.evidence)
 
 
@@ -62,3 +69,10 @@ def test_steps_before_a_crash_are_still_analyzed():
     steps = [step(i, 1.0, none=("head.weight",)) for i in range(3)]
     ids = {f.id for f in analyze_baseline(result("crashed", steps, error=err("KeyError", "'x'", "t.py:4")))}
     assert ids == {"crash", "dead_param"}
+
+
+def test_cleanup_raised_after_stop_is_not_a_crash():
+    e = err("OSError", "flush", "finally_raises.py:14") | {"during_stop": True}
+    fs = analyze_baseline(result("done", [step(i, 1.0) for i in range(5)], e))
+    assert [(f.level, f.id) for f in fs] == [("UNSEEN", "cleanup_raised")]
+    assert "OSError: flush" in fs[0].title

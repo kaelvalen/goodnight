@@ -37,3 +37,17 @@ def test_dataloader_workers(script, tmp_path):
 def test_timeout_keeps_the_steps_it_saw(script, tmp_path):
     r = run_probe(spec_for(script("endless.py"), tmp_path, steps=10_000_000), 8)
     assert r["status"] == "timeout" and len(r["steps"]) > 0
+
+
+def test_exception_in_cleanup_after_stop(script, tmp_path):
+    r = run_probe(spec_for(script("finally_raises.py"), tmp_path), 120)
+    assert r["status"] == "done" and r["error"]["during_stop"] is True and r["error"]["type"] == "OSError"
+
+
+def test_grad_scaler_loss_is_unscaled(script, tmp_path):
+    r = run_probe(spec_for(script("healthy_amp_scaler.py"), tmp_path), 120)
+    printed = [float(line.split("=", 1)[1]) for line in (tmp_path / "gn" / "baseline.log").read_text().splitlines()
+               if line.startswith("loss=")]
+    recorded = [s["loss"] for s in r["steps"]]
+    assert len(recorded) == 50
+    assert all(abs(a - b) <= 1e-4 * abs(b) for a, b in zip(recorded, printed))

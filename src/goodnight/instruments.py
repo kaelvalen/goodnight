@@ -52,6 +52,7 @@ class Recorder:
         self.roots: list[torch.nn.Module] = []
         self._depth = 0
         self._loss: float | None = None
+        self._scaled_id: int | None = None  # tensor returned by GradScaler.scale: its value is not the loss
         self._opts: dict[int, int] = {}
         self._pending: dict[int, dict] = {}
         self._handles: list = []
@@ -68,7 +69,7 @@ class Recorder:
         self._depth = max(0, self._depth - 1)
 
     def _set_loss(self, t):
-        if isinstance(t, torch.Tensor) and t.numel() == 1:
+        if isinstance(t, torch.Tensor) and t.numel() == 1 and id(t) != self._scaled_id:
             self._loss = float(t.detach())
 
     def _step_pre(self, optimizer, args, kwargs):
@@ -132,6 +133,23 @@ class Recorder:
         torch.autograd.backward = autograd_backward
         self._restore = [(torch.Tensor, "backward", real_tensor_backward),
                          (torch.autograd, "backward", real_autograd_backward)]
+        scalers = {getattr(torch.amp, "GradScaler", None)}
+        if torch.cuda.is_available() or hasattr(torch.cuda, "amp"):
+            scalers.add(getattr(torch.cuda.amp, "GradScaler", None))
+        for cls in scalers - {None}:
+            if "scale" not in vars(cls):  # a subclass that inherits scale(): patched through its base
+                continue
+            real_scale = cls.scale
+
+            def scale(scaler, outputs, *args, _real=real_scale, **kwargs):
+                scaled = _real(scaler, outputs, *args, **kwargs)
+                if isinstance(outputs, torch.Tensor):
+                    self._set_loss(outputs)
+                    self._scaled_id = id(scaled)
+                return scaled
+
+            cls.scale = scale
+            self._restore.append((cls, "scale", real_scale))
         return self
 
     def __exit__(self, *exc):

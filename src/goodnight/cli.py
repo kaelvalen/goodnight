@@ -1,14 +1,16 @@
 """goodnight [--budget 8m] [--report-dir DIR] (SCRIPT | -m MODULE) [ARGS...]"""
 
 import re
+import dataclasses
 import os
 import sys
 from pathlib import Path
 
 from .report import exit_code, render_text, write_files
+from .interpreter import find
 from .session import Target, run_session
 
-USAGE = """usage: goodnight [--budget 8m] [--steps N] [--from-checkpoint PATH] [--report-dir DIR] (SCRIPT | -m MODULE) [ARGS...]
+USAGE = """usage: goodnight [--budget 8m] [--steps N] [--from-checkpoint PATH] [--python PATH] [--report-dir DIR] (SCRIPT | -m MODULE) [ARGS...]
 
 Runs your training script for a few minutes before the long run and tells you whether it is safe
 to go to sleep. Everything after SCRIPT (or -m MODULE) is passed to your script unchanged.
@@ -16,6 +18,7 @@ to go to sleep. Everything after SCRIPT (or -m MODULE) is passed to your script 
   --budget TIME      time for all probes: 90s, 8m, 1h (default 8m)
   --steps N          optimizer steps of the full run, when your scheduler does not say (for the ETA)
   --from-checkpoint PATH  test the learning-rate margin from these weights instead of fresh ones
+  --python PATH      the Python that runs your script (default: an active or nearby .venv, else goodnight's)
   --report-dir DIR   where goodnight-report.md/.json go (default: the script's directory)
 """
 
@@ -28,7 +31,7 @@ def parse_budget(text: str) -> int:
 
 
 def _parse(argv: list[str]) -> tuple[Target, int, Path | None]:
-    budget, report_dir, steps, from_ckpt, i = "8m", None, None, None, 0
+    budget, report_dir, steps, from_ckpt, python, i = "8m", None, None, None, None, 0
     while i < len(argv):
         a = argv[i]
         if a in ("-h", "--help"):
@@ -38,6 +41,12 @@ def _parse(argv: list[str]) -> tuple[Target, int, Path | None]:
             if i + 1 >= len(argv) or not argv[i + 1].isdigit():
                 raise ValueError("--steps needs a whole number, like 20000")
             steps = int(argv[i + 1])
+            i += 2
+            continue
+        if a == "--python":
+            if i + 1 >= len(argv):
+                raise ValueError("--python needs a path, like .venv/bin/python")
+            python = argv[i + 1]
             i += 2
             continue
         if a == "--from-checkpoint":
@@ -55,12 +64,12 @@ def _parse(argv: list[str]) -> tuple[Target, int, Path | None]:
                 report_dir = Path(argv[i + 1])
             i += 2
         elif a == "-m" and i + 1 < len(argv):
-            return (Target(None, argv[i + 1], argv[i + 2:], Path.cwd(), steps, from_ckpt), parse_budget(budget),
+            return (Target(None, argv[i + 1], argv[i + 2:], Path.cwd(), steps, from_ckpt, python), parse_budget(budget),
                     report_dir)
         elif a.startswith("-"):
             raise ValueError(f"unknown option {a}\n\n{USAGE}")
         else:
-            return (Target(Path(a), None, argv[i + 1:], Path.cwd(), steps, from_ckpt), parse_budget(budget),
+            return (Target(Path(a), None, argv[i + 1:], Path.cwd(), steps, from_ckpt, python), parse_budget(budget),
                     report_dir)
     raise ValueError(USAGE)
 
@@ -74,7 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     if target.script and not target.script.is_file():
         print(f"goodnight: no such script: {target.script}", file=sys.stderr)
         return 2
-    report = run_session(target, budget_s)
+    python, how = find(target, target.python)
+    report = run_session(dataclasses.replace(target, python=python, python_how=how), budget_s)
     print(render_text(report), end="")
     out = report_dir or (target.script.resolve().parent if target.script else target.cwd)
     write_files(report, out)

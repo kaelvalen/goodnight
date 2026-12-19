@@ -4,6 +4,7 @@ import dataclasses
 import math
 import os
 import shutil
+import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from .checks import analyze, margin_findings, step_seconds
 from .coverage import step_gated
 from .forecast import disk, forecast, judge
 from .findings import Finding
+from .interpreter import check as check_python
 from .launch import run_probe
 from .report import Report
 from .sandbox import changed_files, default_exempt, snapshot_dir, snapshot_tree, watchable
@@ -30,6 +32,8 @@ class Target:
     cwd: Path
     steps: int | None = None  # --steps: the full run's optimizer steps
     from_checkpoint: str | None = None  # --from-checkpoint: LR margin from these weights, not fresh ones
+    python: str | None = None  # the interpreter that runs the probes; None: goodnight's own
+    python_how: str = "goodnight's own"
 
     def label(self) -> str:
         return str(self.script) if self.script else f"-m {self.module}"
@@ -96,7 +100,8 @@ def _spec(target: Target, probe: str, steps: int, tmpdir: Path, env: dict | None
     return {"target": {"script": str(target.script) if target.script else None, "module": target.module,
                        "args": list(target.args), "cwd": str(target.cwd)},
             "probe": probe, "steps": steps, "tmpdir": str(d), "session_start_ns": time.time_ns(),
-            "result": str(d / "result.json"), "env": env or {}, "total_steps": target.steps}
+            "result": str(d / "result.json"), "env": env or {}, "total_steps": target.steps,
+            "python": target.python or sys.executable}
 
 
 def _with_origin(f: Finding, m: dict) -> Finding:
@@ -252,6 +257,8 @@ def _step_gated(results: list[dict], target: Target) -> list[Finding]:
 
 def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) -> Report:
     t0 = time.monotonic()
+    if target.python and (err := check_python(target.python, target.python_how)):
+        return Report(target.label(), [], goodnight_error=err)
     exempt = default_exempt()
     roots = _backstop_roots(target)
     before: dict = {}
@@ -330,6 +337,8 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
                      "blocked_uploads": len(set().union(*(s.get("blocked") or [] for s in sides)))}
         checked = {"steps": len(base["steps"]), "wall_s": time.monotonic() - t0,
                    "startup_s": base.get("startup_s"), "probes": ran}
+        if target.python and os.path.abspath(target.python) != os.path.abspath(sys.executable):  # a venv is its path
+            checked["python"] = target.python
         return Report(target.label(), findings, protected, error, checked,
                       {res.get("key", res["probe"]): res.get("measures") or {} for res in results}, fc)
     finally:

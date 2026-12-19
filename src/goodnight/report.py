@@ -71,6 +71,7 @@ def render_text(r: Report) -> str:
         c = r.checked
         startup = f" (startup {_duration(c['startup_s'])})" if c.get("startup_s") is not None else ""
         probes = f"; probes: {', '.join(c['probes'])}" if c.get("probes") else ""
+        probes += f"; Python: {c['python']}" if c.get("python") else ""
         lines.append(f"Checked {_count(c['steps'], 'optimizer step', 'optimizer steps')} in {_duration(c['wall_s'])}"
                      f"{startup}{probes}.")
     fc = r.forecast or {}

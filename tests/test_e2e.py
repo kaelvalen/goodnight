@@ -204,3 +204,17 @@ def test_short_epoch_unseen(script, name, fid):
     proc, rep = run_goodnight(str(script(name)))
     assert proc.returncode == 0 and fid in [f["id"] for f in rep["findings"] if f["level"] == "UNSEEN"], proc.stdout
     assert not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
+
+
+def test_cannot_overfit(script):
+    proc, rep = run_goodnight(str(script("broken_cannot_overfit.py")))
+    assert "cannot_overfit" in [f["id"] for f in rep["findings"] if f["level"] == "WARN"], proc.stdout
+
+
+@pytest.mark.parametrize("name,unseen", [("healthy_warmup.py", "overfit_warmup"), ("healthy_classifier.py", None),
+                                         ("healthy_loop.py", "overfit_not_applicable"), ("healthy_cycle_loader.py", None)])
+def test_overfit_healthy(script, name, unseen):
+    proc, rep = run_goodnight(str(script(name)))
+    assert not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
+    if unseen:
+        assert unseen in [f["id"] for f in rep["findings"] if f["level"] == "UNSEEN"], proc.stdout

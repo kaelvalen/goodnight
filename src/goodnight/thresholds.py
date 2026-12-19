@@ -39,3 +39,9 @@ SHORT_EPOCH_EPOCHS = 2
 SHORT_EPOCH_MAX_STEPS = 40
 # A saved dict of tensors is compared with a model when it holds at least this share of its keys.
 CKPT_MATCH_MIN_OVERLAP = 0.5
+
+# Overfit one batch: the first batch repeated; the loss (mean of the last 5) must fall to this share
+# of its start (mean of the first 3). Inconclusive while the LR is still rising (warmup). provisional
+OVERFIT_STEPS = 200
+OVERFIT_FRACTION = 0.8  # provisional: healthy_bn_dropout 0.61, broken_cannot_overfit 0.94 (2026-12-19)
+OVERFIT_MIN_STEPS = 20

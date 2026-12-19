@@ -120,3 +120,23 @@ def test_input_checks_judged():
                                          leak={"skipped": "no target seen in a loss function"}))
     assert (f.level, f.id) == ("UNSEEN", "not_checked")
     assert f.title == "Not checked: data tail (iterable dataset), leak (no target seen in a loss function)"
+
+
+def overfit(losses, lr_rising=False):
+    steps = [step(i, l) for i, l in enumerate(losses)]
+    return {"probe": "overfit", "status": "done", "steps": steps, "error": None, "measures": {"lr_rising": lr_rising}}
+
+
+def test_overfit_judgement():
+    from goodnight.checks import analyze
+    falling = [2.3 * (0.97 ** i) for i in range(200)]
+    assert analyze(overfit(falling)) == []
+    [f] = analyze(overfit([2.3] * 195 + [2.29] * 5))
+    assert (f.level, f.id) == ("WARN", "cannot_overfit")
+    assert "loss went from 2.300 to 2.290 in 200 steps on one repeated batch" in f.evidence
+    [f] = analyze(overfit([2.3] * 200, lr_rising=True))
+    assert (f.level, f.id) == ("UNSEEN", "overfit_warmup")
+    [f] = analyze(overfit([-1.0] + [2.3] * 199))
+    assert (f.level, f.id) == ("UNSEEN", "overfit_not_applicable")
+    [f] = analyze(overfit([2.3] * 10))
+    assert (f.level, f.id) == ("UNSEEN", "overfit_short")

@@ -60,6 +60,14 @@ class Probe:
 
 EAGER = {"TORCHDYNAMO_DISABLE": "1"}
 
+def _overfit_applies(b: dict) -> bool | str:
+    if not (b.get("measures") or {}).get("loader"):
+        return "needs a DataLoader (goodnight.batch comes in a later version)"
+    if len({s["opt"] for s in b.get("steps") or []}) > 1:
+        return "the script has several optimizers"
+    return True
+
+
 def _first_bad(b: dict) -> int | None:
     for s in b.get("steps") or []:
         if s["nonfinite"] or (s["loss"] is not None and not math.isfinite(s["loss"])):
@@ -75,6 +83,7 @@ PROBES: list[Probe] = [
     Probe("short_epoch", "short epoch",
           lambda b: True if (b.get("measures") or {}).get("loader") else "needs a DataLoader to cut epochs short",
           lambda b: T.SHORT_EPOCH_MAX_STEPS),
+    Probe("overfit", "overfit one batch", lambda b: _overfit_applies(b), lambda b: T.OVERFIT_STEPS),
 ]
 
 

@@ -11,6 +11,7 @@ from torch.utils.data import DataLoader
 class _TappedIter:
     def __init__(self, tap: "LoaderTap", loader, real, length: int | None):
         self.tap, self.loader, self.real, self.length = tap, loader, real, length
+        self.key = loader_key(loader)
         self.count = 0
         self.first = None
 
@@ -25,23 +26,35 @@ class _TappedIter:
 
     def __next__(self):
         t0 = time.perf_counter()
+        tap = self.tap
         try:
-            mode = self.tap.mode
-            if mode == "cut" and self.count >= self.tap.cut_batches:
+            mode = tap.mode
+            if mode == "cut" and self.count >= tap.cut_batches:
                 raise StopIteration
             if mode == "repeat":
                 if self.length is not None and self.count >= self.length:
                     raise StopIteration
-                if self.first is None:
-                    self.first = next(self.real)
-                batch = self.first
+                if tap.train_batch is not None and self.key == tap.train_loader_id:
+                    batch = tap.train_batch  # the same batch in every epoch, also from a rebuilt loader
+                else:
+                    if self.first is None:
+                        self.first = next(self.real)
+                    batch = self.first
             else:
                 batch = next(self.real)
             self.count += 1
-            self.tap.last_loader_id = id(self.loader)
+            tap.last_loader_id, tap.last_batch = self.key, batch
             return batch
         finally:
             self.tap.current_wait += time.perf_counter() - t0
+
+
+def loader_key(loader) -> tuple:
+    """Loaders are often rebuilt every epoch: the training loader is recognized by what it is built from."""
+    sampler = getattr(loader, "sampler", None)
+    return (type(loader.dataset).__qualname__, type(sampler).__name__ if sampler is not None else None,
+            loader.batch_size, type(loader.batch_sampler).__name__ if loader.batch_size is None else None,
+            loader.drop_last)
 
 
 class LoaderTap:
@@ -51,10 +64,12 @@ class LoaderTap:
     def __init__(self):
         self.mode: str = "plain"  # plain | cut | repeat
         self.cut_batches = 3
-        self.train_loader_id: int | None = None
-        self.last_loader_id: int | None = None
-        self.iters: dict[int, int] = {}
-        self.datasets: dict[int, object] = {}
+        self.train_loader_id: tuple | None = None  # loader_key of the training loader
+        self.last_loader_id: tuple | None = None
+        self.train_batch = None  # the batch that fed the first optimizer step
+        self.last_batch = None
+        self.iters: dict[tuple, int] = {}
+        self.datasets: dict[tuple, object] = {}
         self.wait_s: list[float] = []
         self.current_wait = 0.0
         self.on_new_epoch: Callable[[int], None] | None = None
@@ -71,7 +86,7 @@ class LoaderTap:
 
     def mark_training_loader(self) -> None:
         if self.train_loader_id is None and self.last_loader_id is not None:
-            self.train_loader_id = self.last_loader_id
+            self.train_loader_id, self.train_batch = self.last_loader_id, self.last_batch
 
     def install(self) -> None:
         real_iter, real_len = DataLoader.__iter__, DataLoader.__len__
@@ -84,7 +99,7 @@ class LoaderTap:
                 return None
 
         def gn_iter(loader):
-            key = id(loader)
+            key = loader_key(loader)
             tap.iters[key] = tap.iters.get(key, 0) + 1
             tap.datasets[key] = loader.dataset
             if key == tap.train_loader_id and tap.on_new_epoch is not None:

@@ -89,3 +89,20 @@ def test_loss_tap_cross_entropy():
     assert (c["fn"], c["classes"]) == ("mse_loss", None)
     assert len(tap.calls) == 3 and tap.last_target is not y  # last call was mse with zeros
     assert F.cross_entropy is not None and "goodnight" not in getattr(F.cross_entropy, "__module__", "")
+
+
+def test_loader_rebuilt_every_epoch_is_one_training_loader(tap):
+    """for epoch ...: for xb in DataLoader(TensorDataset(x), ...): a new loader each epoch."""
+    x = torch.randn(32, 2)
+    seen = []
+    tap.on_new_epoch = seen.append
+    tap.mode = "repeat"
+    batches = []
+    for epoch in range(3):
+        for (xb,) in DataLoader(TensorDataset(x), batch_size=4, shuffle=True):
+            batches.append(xb)
+            tap.mark_training_loader()
+    assert all(torch.equal(b, batches[0]) for b in batches) and len(batches) == 24
+    assert tap.epochs == 3 and seen == [2, 3]
+    list(DataLoader(TensorDataset(x), batch_size=8))  # a validation loader: not the training one
+    assert tap.epochs == 3

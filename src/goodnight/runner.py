@@ -190,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         rec = Recorder(spec["steps"], loader, clamps, T.CLAMP_SAMPLE_STEPS, watch_compiled=probe == "eager")
     epoch_stop = {"hit": False}
+    if probe == "overfit":
+        loader.mode = "repeat"
     if probe == "short_epoch":
         loader.mode, loader.cut_batches = "cut", T.SHORT_EPOCH_BATCHES
 
@@ -248,6 +250,13 @@ def main(argv: list[str] | None = None) -> int:
         result["side_effects"] = log.to_dict()
         result["measures"] = _measures(rec, loader, losses)
         result["measures"]["compiled"] = rec.compiled
+        if probe == "overfit":
+            lrs = [s["lr"] for s in rec.steps if s["lr"] is not None]
+            result["measures"]["lr_rising"] = any(lr > lrs[0] * (1 + 1e-9) for lr in lrs[1:])
+            losses = [s["loss"] for s in rec.steps if s["loss"] is not None]
+            if len(losses) >= 8:
+                result["measures"]["overfit"] = {"start": sum(losses[:3]) / 3, "end": sum(losses[-5:]) / 5,
+                                                 "steps": len(losses)}
         if probe == "short_epoch":
             result["measures"]["epochs"] = loader.epochs - 1 if epoch_stop["hit"] else loader.epochs
             result["measures"]["ended_by"] = ("epoch" if epoch_stop["hit"] else

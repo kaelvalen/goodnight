@@ -200,6 +200,8 @@ def analyze(result: dict) -> list[Finding]:
     m = result.get("measures") or {}
     if probe == "short_epoch":
         return _short_epoch(result, m)
+    if probe == "overfit":
+        return _overfit(result, m)
     if probe == "eager":
         if result["status"] == "crashed" and result.get("error"):
             e = result["error"]
@@ -240,3 +242,26 @@ def _short_epoch(result: dict, m: dict) -> list[Finding]:
             out.append(Finding("UNSEEN", "no_epoch_boundary",
                                "No epoch boundary seen: the training loader was never iterated again, so epoch-end code was not tested"))
     return out
+
+
+def _overfit(result: dict, m: dict) -> list[Finding]:
+    if result["status"] == "crashed" and result.get("error"):
+        e = result["error"]
+        return [Finding("UNSEEN", "overfit_failed",
+                        f"Overfit one batch could not run with a repeated batch: {e['type']}: {e['message']}", (), e.get("where"))]
+    losses = [s["loss"] for s in result.get("steps") or [] if s["loss"] is not None]
+    if any(not math.isfinite(x) or x < 0 for x in losses):
+        return [Finding("UNSEEN", "overfit_not_applicable",
+                        "Overfit one batch does not apply: the loss is negative or not finite")]
+    if m.get("lr_rising"):
+        return [Finding("UNSEEN", "overfit_warmup",
+                        "Overfit one batch is inconclusive: the learning rate was still rising (warmup) during the probe")]
+    if len(losses) < T.OVERFIT_MIN_STEPS:
+        return [Finding("UNSEEN", "overfit_short", f"Overfit one batch ran only {len(losses)} steps, too few to judge")]
+    start, end = sum(losses[:3]) / 3, sum(losses[-5:]) / 5
+    if end > T.OVERFIT_FRACTION * start:
+        return [Finding("WARN", "cannot_overfit", "The model cannot overfit a single batch",
+                        (f"loss went from {start:.3f} to {end:.3f} in {len(losses)} steps on one repeated batch",
+                         "a model that cannot memorize one batch usually has a bug: targets outside the output's range, "
+                         "a detached output, or the wrong loss"))]
+    return []

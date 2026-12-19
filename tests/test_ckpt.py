@@ -107,3 +107,21 @@ def test_roundtrips_follow_moves_and_skip_removed_files(tmp_path):
     rows = _roundtrips([{"real": "/w/rotated.pt", "target": gone, "kind": "torch"},
                         {"real": "/w/last.pt", "target": p, "kind": "torch"}], [m])
     assert [(r["path"], r["ok"]) for r in rows] == [("/w/last.pt", True)]
+
+
+class Config:  # a pickled object: loading it runs the unpickler, which a downloaded file must not reach
+    lr = 0.1
+
+
+def test_from_checkpoint_loads_weights_only(tmp_path):
+    from goodnight.ckpt import load_into, read
+    model = torch.nn.Linear(4, 2)
+    torch.save({"model": torch.nn.Linear(4, 2).state_dict()}, tmp_path / "w.pt")
+    assert load_into(read(str(tmp_path / "w.pt")), model) == "Linear (key 'model')"
+    torch.save({"model": model.state_dict(), "cfg": Config()}, tmp_path / "full.pt")
+    try:
+        read(str(tmp_path / "full.pt"))
+    except ValueError as e:
+        assert "weights only" in str(e) and "Config" in str(e)
+    else:
+        raise AssertionError("a pickled object was unpickled")

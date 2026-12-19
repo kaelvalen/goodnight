@@ -1,6 +1,7 @@
 """Load a checkpoint the script just saved and compare it with the model in memory."""
 
 import pickle
+import re
 
 import torch
 
@@ -109,8 +110,16 @@ def roundtrip(path: str, kind: str, roots: list[torch.nn.Module]) -> dict:
 
 
 def read(path: str):
-    """The user's own --from-checkpoint file: the same trust as their script."""
-    return _load(path, "safetensors" if path.endswith(".safetensors") else "torch")[0]
+    """A --from-checkpoint file, which may come from anywhere: tensors only, never the unpickler."""
+    if path.endswith(".safetensors"):
+        return _load(path, "safetensors")[0]
+    try:
+        return torch.load(path, map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError as e:
+        found = re.search(r"GLOBAL ([\w.]+)", str(e))
+        what = f" such as {found.group(1)}" if found else ""
+        raise ValueError(f"goodnight loads weights only from --from-checkpoint, and this file holds pickled "
+                         f"objects{what}; save the model's state_dict alone and pass that file") from None
 
 
 def load_into(obj, model: torch.nn.Module) -> str | None:

@@ -155,6 +155,7 @@ def diverged(pre: list[float], losses: list[float | None], ramp: int) -> tuple[b
             return True, f"loss became {x} at {where}"
     held = [x for x in losses[ramp:] if x is not None][-10:]
     base = [x for x in pre if x is not None]
-    if held and base and _median(held) > LR_DIVERGE_RATIO * _median(base):
+    # a rise of (ratio - 1) times the loss's size: the same test for negative losses (NLL, flows)
+    if held and base and _median(held) - _median(base) > (LR_DIVERGE_RATIO - 1) * abs(_median(base)):
         return True, f"loss rose from {_median(base):.3g} to {_median(held):.3g}"
     return False, None

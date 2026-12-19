@@ -92,7 +92,7 @@ def _roundtrips(saves: list[dict], roots, main=None) -> list[dict]:
     return rows
 
 
-def _branches(mults: list[float], steps: list[dict], result: dict, mode: str) -> list[dict]:
+def _branches(mults: list[float], steps: list[dict], result: dict, mode: str, stalled: bool = False) -> list[dict]:
     """One row per multiplier that ran to its end, or diverged on the way; an unfinished quiet one ends the list."""
     n, span = T.LR_NORMAL_STEPS, T.LR_RAMP_STEPS + T.LR_HOLD_STEPS
     losses = [s["loss"] for s in steps]
@@ -105,6 +105,9 @@ def _branches(mults: list[float], steps: list[dict], result: dict, mode: str) ->
         bad, why = diverged(pre, part, T.LR_RAMP_STEPS)
         done = len(part) == span
         e = result.get("error")
+        if not bad and not done and stalled:
+            bad, why = True, (f"the GradScaler skipped every optimizer step after step {len(steps)}: "
+                              "the gradients were inf at this learning rate")
         if not bad and not done and result["status"] == "crashed" and e:
             bad, why = True, f"the script raised {e['type']}: {e['message']} at step {len(steps)}"
         if not (bad or done):
@@ -235,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             driver = MarginDriver(mults[0], spec.get("peak"), T.LR_NORMAL_STEPS, T.LR_RAMP_STEPS, T.LR_HOLD_STEPS)
         rec.max_steps = T.LR_NORMAL_STEPS + len(mults) * (T.LR_RAMP_STEPS + T.LR_HOLD_STEPS)
+        rec.stall_limit = T.SCALER_STALL_UPDATES
         if spec.get("from_checkpoint"):
             held: list = []
 
@@ -268,7 +272,8 @@ def main(argv: list[str] | None = None) -> int:
     scheds = SchedulerTap()
     lines = LineCounter(roots)
     log.step_of = lambda: len(rec.steps)
-    rec.on_compile = lines.stop  # the eager probe covers compiled code
+    if probe != "eager":
+        rec.on_compile = lines.stop  # the eager probe, which runs it uncompiled, counts the compiled code
     result: dict = {"probe": spec["probe"], "status": "crashed", "startup_s": None, "wall_s": 0.0,
                     "steps": [], "error": None, "side_effects": None, "measures": {}}
     stopping = {"timeout": False}
@@ -326,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
         result["measures"]["compiled"] = rec.compiled
         result["measures"]["scaler"] = rec.scaler
         result["measures"]["coverage"] = lines.counts
+        result["measures"]["coverage_stopped"] = rec.compiled and probe != "eager"
         if probe == "baseline":
             series = [[s["i"], s["mem"]] for s in rec.steps if s["mem"] is not None]
             kind = memory_now()[0]
@@ -334,9 +340,11 @@ def main(argv: list[str] | None = None) -> int:
                                              "limit": memory_limit(kind, series[0][1])} if series else None)
         if probe == "baseline":
             try:
+                lrs = [s["lr"] for s in rec.steps if s["lr"] is not None]
                 result["measures"]["schedule"] = describe(scheds, len(rec.steps),
                                                           loader.lengths.get(loader.train_loader_id),
-                                                          spec.get("total_steps"))
+                                                          spec.get("total_steps"),
+                                                          lr_changed=any(lr != lrs[0] for lr in lrs[1:]))
             except Exception as e:  # noqa: BLE001  goodnight's own failure is never a finding
                 result["measures"]["schedule"] = {"skipped": f"goodnight error: {e}"}
         if probe == "overfit":
@@ -353,7 +361,8 @@ def main(argv: list[str] | None = None) -> int:
                                               "steps" if len(rec.steps) >= spec["steps"] else result["status"])
             result["measures"]["roundtrip"] = _roundtrips(log.saves, rec.roots, log.main) if rec.steps else []
         if driver is not None:
-            result["measures"]["branches"] = _branches(spec["mults"], rec.steps, result, spec.get("mode", "replay"))
+            result["measures"]["branches"] = _branches(spec["mults"], rec.steps, result, spec.get("mode", "replay"),
+                                                       rec.stalled)
             if spec.get("from_checkpoint"):
                 result["measures"]["from_checkpoint"] = from_ckpt
         if nan is not None:

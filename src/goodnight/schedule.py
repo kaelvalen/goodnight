@@ -78,12 +78,20 @@ def peak(sched, horizon: int) -> tuple[list[float], int]:
         return now, 0
 
 
-def describe(tap: SchedulerTap, opt_steps: int, train_len: int | None, cli_total: int | None) -> dict:
-    """measures["schedule"]: positions and totals in optimizer steps."""
+def describe(tap: SchedulerTap, opt_steps: int, train_len: int | None, cli_total: int | None,
+             lr_changed: bool = False) -> dict:
+    """measures["schedule"]: positions and totals in optimizer steps. "unread": the learning rate changes
+    in a way goodnight cannot read ahead (several schedulers, or set by hand)."""
     out = {"kind": None, "sched_steps": tap.sched_steps, "opt_per_sched": None, "per": None, "total": cli_total,
-           "total_from": "--steps" if cli_total else None, "peak": None, "peak_at": None, "lr_now": None}
+           "total_from": "--steps" if cli_total else None, "peak": None, "peak_at": None, "lr_now": None,
+           "unread": None}
     steppable = [s for s in tap.schedulers if not isinstance(s, S.ReduceLROnPlateau)]
+    if len(steppable) > 1:
+        out["kind"], out["unread"] = "several", "the script builds several schedulers"
+        return out
     if not steppable:
+        if lr_changed:
+            out["unread"] = "the learning rate changes without a scheduler (set by hand)"
         return out
     sched = steppable[-1]
     out["kind"] = type(sched).__name__
@@ -95,6 +103,9 @@ def describe(tap: SchedulerTap, opt_steps: int, train_len: int | None, cli_total
             out["per"], out["opt_per_sched"] = "epoch", train_len  # stepped at each end of a short epoch
         else:
             out["per"], out["opt_per_sched"] = "step", round(r) if r >= 0.9 and abs(r - round(r)) < 0.1 * round(r) else r
+    elif lr_changed and tap.sched_steps == 0:  # the LR moved while the scheduler did not: something else sets it
+        out["unread"] = "the learning rate changes without its scheduler stepping (set by hand)"
+        return out
     elif train_len:
         out["per"], out["opt_per_sched"] = "epoch", train_len  # stepped at most once in the baseline: per epoch
     sched_total, src = total_steps(sched)

@@ -46,6 +46,10 @@ def test_diverged():
     ok, why = diverged(pre, [1.0] * 22 + [math.inf], ramp=20)
     assert ok and why == "loss became inf at hold step 3"
     assert diverged(pre, [1.0 + 0.3 * (-1) ** i for i in range(50)], ramp=20) == (False, None)
+    nll = [-2.98] * 5  # a Gaussian NLL: negative, and falling is good
+    assert diverged(nll, [-3.02] * 50, ramp=20) == (False, None)
+    ok, why = diverged(nll, [-2.98] * 20 + [7.0] * 30, ramp=20)
+    assert ok and why == "loss rose from -2.98 to 7"
 
 
 def branch(mult, bad, reason="loss rose from 1 to 9"):
@@ -108,3 +112,28 @@ def test_mode_choice():
     assert margin_mode(startup=120, step_s=0.5, remaining=300) == "snapshot"
     assert margin_mode(startup=2, step_s=0.5, remaining=300) == "replay"
     assert margin_mode(startup=280, step_s=0.5, remaining=300) is None
+
+
+def test_stalled_scaler_is_divergence():
+    from goodnight.runner import _branches
+    steps = [{"loss": 1.0}] * 15  # 10 normal steps, then the scale collapsed after 5 ramp steps
+    [b] = _branches([2.0], steps, {"status": "ok", "error": None}, "replay", stalled=True)
+    assert b["diverged"] and "GradScaler skipped every optimizer step after step 15" in b["reason"]
+    assert _branches([2.0], steps, {"status": "ok", "error": None}, "replay") == []
+
+
+def test_recorder_stops_a_stalled_scaler():
+    from goodnight.instruments import Recorder, StopProbe
+    w = torch.nn.Parameter(torch.ones(4))
+    opt = torch.optim.SGD([w], lr=0.1)
+    scaler = torch.amp.GradScaler("cpu")
+    rec = Recorder(100, None, None, ())
+    rec.stall_limit = 5
+    with pytest.raises(StopProbe):
+        with rec:
+            for _ in range(50):
+                opt.zero_grad()
+                scaler.scale((w * float("inf")).sum()).backward()
+                scaler.step(opt)
+                scaler.update()
+    assert rec.stalled and rec.steps == []

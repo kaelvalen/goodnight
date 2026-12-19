@@ -76,7 +76,10 @@ class ClampWatch(TorchFunctionMode):
             self._measure(func, args, kwargs)  # before the call: clamp_ changes its input
         out = func(*args, **kwargs)
         if isinstance(out, torch.Tensor) and out.dtype == torch.float16 and out.numel():
-            m = out.detach().abs().amax().float()
+            a = out.detach().abs()
+            # finite values below the largest float16 only: masks hold -inf or finfo(float16).min, and a real
+            # overflow is inf, which the non-finite checks own
+            m = torch.where(a < 65504, a, torch.zeros((), dtype=a.dtype, device=a.device)).amax().float()
             key = (user_frame(self.roots) or "<unknown>", getattr(func, "__name__", str(func)))
             old = self.fp16.get(key)
             self.fp16[key] = m if old is None else torch.maximum(old, m.to(old.device))

@@ -97,6 +97,9 @@ class Recorder:
         self.on_compile = None  # called once when the script first compiles
         self.on_root = None  # called with each root module before its first forward
         self.scalers: list = []  # GradScaler instances that scaled a loss
+        self.stall_limit: int | None = None  # GradScaler updates in a row with no optimizer step before stopping
+        self.stalled = False
+        self._updates_since_step = 0
         self._watch_on = False
         self.loader = loader  # a LoaderTap, when one is installed
         self.steps: list[dict] = []
@@ -206,6 +209,7 @@ class Recorder:
         self._scaled_id = None
 
     def _step_post(self, optimizer, args, kwargs):
+        self._updates_since_step = 0
         record = self._pending.pop(id(optimizer), None)
         if record is not None:
             record["i"] = len(self.steps)
@@ -302,6 +306,10 @@ class Recorder:
                     out = _real(scaler, *args, **kwargs)
                     if scaler.is_enabled():
                         self.scaler.append([len(self.steps), before, scaler.get_scale()])
+                        self._updates_since_step += 1
+                        if self.stall_limit is not None and self._updates_since_step >= self.stall_limit:
+                            self.stalled = True  # every step skipped: the scale halves toward 0 and nothing trains
+                            raise StopProbe()
                     return out
 
                 cls.update = update

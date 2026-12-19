@@ -180,8 +180,12 @@ def test_memory_judgement():
     grow = [[i, 2**30 + 4 * MB * i] for i in range(50)]
     mem = {"kind": "cuda", "series": grow, "limit": 16 * 2**30}
     known = {"total": 100000, "total_from": "OneCycleLR"}
-    [f] = analyze_baseline(with_measures(timed(50, 1.2), memory=mem, schedule=known))
+    [f] = analyze_baseline(with_measures(timed(50, 1.2), memory=mem, schedule=known, train_len=16))
     assert (f.level, f.id) == ("FAIL", "memory_runs_out") and f.title == "Memory runs out around step 3840 of 100000"
+    # no epoch length (a custom loop, an IterableDataset): a list freed every epoch cannot be ruled out
+    [f] = analyze_baseline(with_measures(timed(50, 1.2), memory=mem, schedule=known))
+    assert (f.level, f.id) == ("WARN", "memory_grows")
+    assert f.title == "Memory runs out around step 3840 of 100000, unless it is freed at the end of each epoch"
     assert "grows 4.0 MB per optimizer step (R^2 = 1.000)" in f.evidence
     [f] = analyze_baseline(with_measures(timed(50, 1.2), memory=mem, schedule={"total": None}))
     assert (f.level, f.id) == ("WARN", "memory_grows") and "at this rate memory runs out after 1h15m" in f.title

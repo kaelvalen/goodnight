@@ -97,3 +97,24 @@ def test_schedule_per_short_epoch():
         tap.remove()
     d = describe(tap, opt_steps=50, train_len=16, cli_total=None)
     assert (d["per"], d["opt_per_sched"], d["total"], d["peak_at"]) == ("epoch", 16, 1440, 48)
+
+
+def test_schedule_unread():
+    """Two schedulers stepped by hand (warmup, then cosine), or an LR set by hand: no total, no peak."""
+    tap = SchedulerTap()
+    tap.install()
+    try:
+        opt = opt2()
+        warm = S.LinearLR(opt, start_factor=0.01, total_iters=500)
+        cos = S.CosineAnnealingLR(opt, T_max=20000)
+        for i in range(50):
+            opt.step()
+            (warm if i < 500 else cos).step()
+    finally:
+        tap.remove()
+    d = describe(tap, opt_steps=50, train_len=None, cli_total=None, lr_changed=True)
+    assert (d["kind"], d["total"], d["peak"]) == ("several", None, None) and d["unread"]
+    empty = SchedulerTap()
+    d = describe(empty, opt_steps=50, train_len=10, cli_total=None, lr_changed=True)
+    assert d["unread"] == "the learning rate changes without a scheduler (set by hand)"
+    assert describe(empty, opt_steps=50, train_len=10, cli_total=None)["unread"] is None

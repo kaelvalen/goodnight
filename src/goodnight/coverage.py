@@ -8,6 +8,9 @@ import threading
 from .thresholds import COVERAGE_CAP, COVERAGE_MIN_HITS
 
 _OURS = os.path.dirname(os.path.abspath(__file__)) + os.sep
+# the interpreter's own files (a uv, pyenv or conda Python lives under the home directory)
+_PYTHON = sorted({os.path.abspath(p) + os.sep for p in (sys.prefix, sys.base_prefix, sys.exec_prefix,
+                                                        sys.base_exec_prefix) if p and os.path.abspath(p) != os.sep})
 _TRIVIAL = (ast.Raise, ast.Break, ast.Continue, ast.Return, ast.Pass)
 
 
@@ -16,6 +19,8 @@ class LineCounter:
 
     def __init__(self, roots: list[str], backend: str | None = None):
         self.roots = [os.path.abspath(r) + os.sep for r in roots]
+        # an interpreter prefix that holds a root (Python installed with --prefix=$HOME) is not excluded
+        self.python = [p for p in _PYTHON if not any(r.startswith(p) for r in self.roots)]
         self.backend = backend or ("monitoring" if hasattr(sys, "monitoring") else "settrace")
         self.counts: dict[str, dict[int, int]] = {}
         self._user: dict[str, bool] = {}
@@ -27,7 +32,8 @@ class LineCounter:
         if known is None:
             p = os.path.abspath(filename)
             known = (any(p.startswith(r) for r in self.roots) and p.endswith(".py") and not p.startswith(_OURS)
-                     and "site-packages" not in p and f"{os.sep}.venv{os.sep}" not in p)
+                     and "site-packages" not in p and f"{os.sep}.venv{os.sep}" not in p
+                     and not any(p.startswith(x) for x in self.python))
             self._user[filename] = known
         return known
 
@@ -90,6 +96,8 @@ def _items(tree: ast.AST, lines: list[str], counts: dict[int, int]):
     scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
     def walk(node, in_loop):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "forward":
+            return  # the model's config branches (checkpointing, flash attention), not the run's schedule
         if isinstance(node, ast.If) and in_loop:
             yield from branch(node)
         for field, value in ast.iter_fields(node):
@@ -116,7 +124,9 @@ def _items(tree: ast.AST, lines: list[str], counts: dict[int, int]):
 
 
 def _trivial(body: list[ast.stmt]) -> bool:
-    return len(body) == 1 and isinstance(body[0], _TRIVIAL)
+    """An exit: a body that ends in raise, break, continue or return (an error check, a stop), or a pass."""
+    return isinstance(body[-1], (ast.Raise, ast.Break, ast.Continue, ast.Return)) or \
+        (len(body) == 1 and isinstance(body[0], ast.Pass))
 
 
 def step_gated(counts: dict[str, dict[int, int]]) -> list[dict]:

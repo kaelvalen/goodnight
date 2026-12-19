@@ -169,6 +169,10 @@ def _margin(target: Target, base: dict, tmpdir: Path, t0: float, budget_s: float
     if all(s.get("lr") is None for s in base["steps"]):
         return [Finding("UNSEEN", "lr_margin_not_applicable", "LR margin: no learning rate seen")], None
     schedule = (base.get("measures") or {}).get("schedule") or {}
+    if schedule.get("unread"):
+        return [Finding("UNSEEN", "lr_margin_not_applicable",
+                        f"LR margin: {schedule['unread']}, so the peak learning rate is unknown",
+                        ("try goodnight --from-checkpoint with a checkpoint saved at the peak",))], None
     scheduled = bool(schedule.get("kind")) and bool(schedule.get("peak"))
     mults = list(T.LR_MULTS) if scheduled else [2.0]  # without a scheduler the baseline already ran at 1x
     step_s = step_seconds(base["steps"]) or 0.0
@@ -207,6 +211,11 @@ def _margin(target: Target, base: dict, tmpdir: Path, t0: float, budget_s: float
                                "between branches"))
         if len(got) < len(run) or any(b["diverged"] for b in got):
             break
+    if not any(b["diverged"] for b in branches) and len(branches) < len(mults):
+        missing = ", ".join(f"{m:g}x" for m in mults[len(branches):])
+        out.append(Finding("UNSEEN", "lr_margin_incomplete",
+                           f"LR margin: not finished at {missing} (the probe stopped before its last step)",
+                           ("give goodnight more time with --budget",)))
     return margin_findings(branches, schedule) + out, None
 
 
@@ -218,6 +227,10 @@ def _step_gated(results: list[dict], target: Target) -> list[Finding]:
             for line, n in lines.items():
                 mine[int(line)] = mine.get(int(line), 0) + n
     items = step_gated(counts)
+    measured = [res.get("measures") or {} for res in results if (res.get("measures") or {}).get("coverage") is not None]
+    if not items and measured and all(m.get("coverage_stopped") for m in measured):
+        return [Finding("UNSEEN", "step_gated_unseen",
+                        "Code that never ran: not checked, line counting stops when the script compiles")]
     if not items:
         return []
     base = target.script.resolve().parent if target.script else target.cwd.resolve()

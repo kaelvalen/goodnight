@@ -116,3 +116,4 @@ LR_NORMAL_STEPS = 10
 LR_RAMP_STEPS = 20
 LR_HOLD_STEPS = 30
 LR_DIVERGE_RATIO = 3.0
+SCALER_STALL_UPDATES = 20  # in a margin branch: GradScaler updates in a row without an optimizer step

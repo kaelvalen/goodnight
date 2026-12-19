@@ -317,3 +317,8 @@ def test_margin_from_checkpoint(script, tmp_path):
     torch.save({"model": torch.nn.Linear(8, 1).state_dict()}, tmp_path / "other.pt")
     rep = run_session(Target(s, None, [], s.parent, from_checkpoint=str(tmp_path / "other.pt")), budget_s=480)
     assert "holds no state dict that matches the model" in (rep.goodnight_error or ""), rep.goodnight_error
+
+
+def test_step_gated_listed_when_compiled(script):
+    proc, rep = run_goodnight(str(script("broken_step_gated_compiled.py")))
+    assert "step_gated" in [f["id"] for f in rep["findings"]], proc.stdout

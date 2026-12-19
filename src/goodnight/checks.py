@@ -229,8 +229,9 @@ def _memory(steps: list[dict], m: dict) -> list[Finding]:
     # growth inside one epoch may be freed at its end (outputs kept for an epoch metric): a fact only
     # when it runs out inside the first epoch, or when the baseline already crossed an epoch end
     epoch = m.get("train_len")
-    maybe_freed = bool(epoch) and xs[-1] < epoch < out_at
-    caveat = f", unless it is freed at the end of each epoch ({epoch} steps)" if maybe_freed else ""
+    maybe_freed = not epoch or xs[-1] < epoch < out_at  # no epoch length: a per-epoch list cannot be ruled out
+    caveat = (f", unless it is freed at the end of each epoch{f' ({epoch} steps)' if epoch else ''}"
+              if maybe_freed else "")
     keep = ("something keeps every step alive, like a list of outputs or losses that are not .item()",)
     total = (m.get("schedule") or {}).get("total")
     if total:

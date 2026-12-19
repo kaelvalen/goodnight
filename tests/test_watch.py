@@ -74,3 +74,16 @@ def test_fp16_max():
         z = torch.ones(3) * 2  # float32: not recorded
     row = max(watch.fp16_rows(), key=lambda r: r["max"])
     assert row["where"].startswith("test_watch.py:") and row["max"] >= 16376 and row["op"] == "mul"
+
+
+def test_fp16_masks_are_not_values():
+    """Attention masks fill with -inf or finfo(fp16).min: written, not computed, so not near overflow."""
+    watch = ClampWatch(HERE)
+    with watch:
+        scores = torch.randn(2, 4, 4).half()
+        mask = torch.ones(4, 4, dtype=torch.bool).triu(1)
+        a = scores.masked_fill(mask, float("-inf")).softmax(-1)
+        b = torch.full((4, 4), torch.finfo(torch.float16).min, dtype=torch.half)
+        c = (scores + b.triu(1)).float()
+        d = torch.where(mask, torch.tensor(float("-inf"), dtype=torch.half), scores)
+    assert all(r["max"] < 100 for r in watch.fp16_rows()), watch.fp16_rows()

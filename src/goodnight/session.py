@@ -13,6 +13,7 @@ from typing import Callable
 from . import thresholds as T
 from .checks import analyze
 from .coverage import step_gated
+from .forecast import disk, forecast, judge
 from .findings import Finding
 from .launch import run_probe
 from .report import Report
@@ -116,6 +117,33 @@ def _same_crash(a: Finding, b: Finding) -> bool:
     return a.id == b.id == "crash" and a.where == b.where and a.title.split(": ", 1)[-1] == b.title.split(": ", 1)[-1]
 
 
+def _free_bytes(path: str) -> int | None:
+    p = Path(path)
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    try:
+        return shutil.disk_usage(p).free
+    except OSError:
+        return None
+
+
+def _forecast(base: dict, results: list[dict]) -> tuple[dict, dict | None]:
+    m = base.get("measures") or {}
+    schedule = m.get("schedule") or {}
+    train_len = m.get("train_len")
+    short_res = next((r for r in results if r["probe"] == "short_epoch"), None)
+    short = None
+    if short_res:
+        short = {"saves": (short_res.get("side_effects") or {}).get("saves") or [],
+                 "epochs": (short_res.get("measures") or {}).get("epochs") or 0}
+    fc = forecast(base.get("steps") or [], (base.get("side_effects") or {}).get("saves") or [], short,
+                  schedule, train_len)
+    dsk = None
+    if short and short["saves"] and schedule.get("total") and train_len:
+        dsk = disk(short["saves"], short["epochs"], schedule["total"] / train_len, _free_bytes(short["saves"][0]["real"]))
+    return fc, dsk
+
+
 def _step_gated(results: list[dict], target: Target) -> list[Finding]:
     counts: dict[str, dict[int, int]] = {}
     for res in results:
@@ -186,6 +214,8 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
                 if not any(_same_crash(f, g) for g in findings):
                     findings.append(f)
         findings += _step_gated(results, target)
+        fc, dsk = _forecast(base, results)
+        findings += judge(fc, dsk)
         if skipped_crash:
             findings.append(Finding("UNSEEN", "probes_skipped", "Other probes were not run because the baseline crashed",
                                     tuple(skipped_crash)))
@@ -216,6 +246,6 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
         checked = {"steps": len(base["steps"]), "wall_s": time.monotonic() - t0,
                    "startup_s": base.get("startup_s"), "probes": ran}
         return Report(target.label(), findings, protected, error, checked,
-                      {res["probe"]: res.get("measures") or {} for res in results})
+                      {res["probe"]: res.get("measures") or {} for res in results}, fc)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)

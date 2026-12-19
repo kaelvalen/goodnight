@@ -18,6 +18,7 @@ class Report:
     goodnight_error: str | None = None
     checked: dict | None = None  # steps, wall_s, startup_s of the baseline: what the verdict rests on
     probes: dict[str, dict] = field(default_factory=dict)  # raw measures per probe, for calibration
+    forecast: dict | None = None  # the full run: total, total_from, step_s, eta_s, ckpt_every_s
 
 
 def verdict(r: Report) -> str:
@@ -72,6 +73,9 @@ def render_text(r: Report) -> str:
         probes = f"; probes: {', '.join(c['probes'])}" if c.get("probes") else ""
         lines.append(f"Checked {_count(c['steps'], 'optimizer step', 'optimizer steps')} in {_duration(c['wall_s'])}"
                      f"{startup}{probes}.")
+    fc = r.forecast or {}
+    if fc.get("eta_s"):
+        lines.append(f"The full run: {fc['total']} steps ({fc['total_from']}), about {duration(fc['eta_s'])}.")
     lines.append(verdict(r))
     return "\n".join(lines) + "\n"
 
@@ -90,5 +94,6 @@ def write_files(r: Report, directory: Path) -> tuple[Path, Path]:
         "goodnight_error": r.goodnight_error,
         "checked": r.checked,
         "probes": r.probes,
+        "forecast": r.forecast,
     }, indent=2) + "\n")
     return md, js

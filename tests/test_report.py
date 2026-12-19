@@ -38,3 +38,10 @@ def test_write_files(tmp_path):
     md, js = write_files(Report("t.py", [Finding("FAIL", "b", "bad")], {}), tmp_path)
     assert json.loads(js.read_text())["verdict"] == "Don't go to bed yet."
     assert "bad" in md.read_text()
+
+
+def test_report_eta():
+    r = Report("train.py", [], checked={"steps": 50, "wall_s": 61.0, "startup_s": 3.0, "probes": ["baseline"]},
+               forecast={"total": 20000, "total_from": "OneCycleLR", "step_s": 1.2, "eta_s": 24000.0, "ckpt_every_s": None})
+    text = render_text(r).splitlines()
+    assert text[-2] == "The full run: 20000 steps (OneCycleLR), about 6h40m." and text[-1] == "Safe to sleep."

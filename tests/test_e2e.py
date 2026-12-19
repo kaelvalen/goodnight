@@ -254,3 +254,12 @@ def test_step_gated_listed(script):
     assert f["level"] == "UNSEEN" and f["where"] == "broken_step_gated.py:16" and "if it > 1500:" in f["title"], f
     proc, rep = run_goodnight(str(script("healthy_classifier.py")))
     assert "step_gated" not in [f["id"] for f in rep["findings"]], proc.stdout
+
+
+def test_work_at_risk_e2e(script):
+    proc, rep = run_goodnight(str(script("broken_no_checkpoint_long.py")))
+    assert "work_at_risk" in [f["id"] for f in rep["findings"] if f["level"] == "WARN"], proc.stdout
+    assert "The full run: 10000000 steps (OneCycleLR), about" in proc.stdout
+    proc, rep = run_goodnight(str(script("healthy_onecycle_ckpt.py")))
+    assert not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
+    assert rep["forecast"]["ckpt_every_s"] and rep["forecast"]["eta_s"] > 1800, rep["forecast"]

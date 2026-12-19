@@ -39,6 +39,10 @@ class SideEffectLog:
     saves: list[dict] = field(default_factory=list)  # checkpoints: real path, where it went, writer
     # the script's __main__ module at save time, so a pickled class defined in the script loads back later
     main: object = field(default=None, repr=False, compare=False)
+    step_of: object = field(default=None, repr=False, compare=False)  # optimizer steps so far, set by the runner
+
+    def step(self) -> int | None:
+        return self.step_of() if self.step_of is not None else None
 
     def to_dict(self) -> dict:
         return {"redirected": self.redirected, "skipped": self.skipped, "blocked": self.blocked,
@@ -284,6 +288,13 @@ def _patch_bound_opens(gn_open) -> None:
         pass
 
 
+def _size(path: str) -> int | None:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return None
+
+
 def _patch_writers(write_target, log: SideEffectLog) -> None:
     """torch.save and safetensors write from C++/Rust when given a path, bypassing open()."""
     import importlib.util
@@ -297,8 +308,12 @@ def _patch_writers(write_target, log: SideEffectLog) -> None:
         if isinstance(f, (str, bytes, os.PathLike)):
             real = os.path.abspath(os.fsdecode(f))
             f = write_target(f, copy_existing=False) or f
-            log.saves.append({"real": real, "target": os.path.abspath(os.fsdecode(f)), "kind": "torch"})
+            row = {"real": real, "target": os.path.abspath(os.fsdecode(f)), "kind": "torch", "step": log.step()}
+            log.saves.append(row)
             log.main = sys.modules.get("__main__")
+            out = real_save(obj, f, *args, **kwargs)
+            row["size"] = _size(row["target"])
+            return out
         return real_save(obj, f, *args, **kwargs)
 
     torch.save = torch.serialization.save = gn_save
@@ -310,9 +325,12 @@ def _patch_writers(write_target, log: SideEffectLog) -> None:
 
         def gn_save_file(tensors, filename, *args, **kwargs):
             target = write_target(filename, copy_existing=False) or filename
-            log.saves.append({"real": os.path.abspath(os.fsdecode(filename)),
-                              "target": os.path.abspath(os.fsdecode(target)), "kind": "safetensors"})
-            return real_save_file(tensors, target, *args, **kwargs)
+            row = {"real": os.path.abspath(os.fsdecode(filename)), "target": os.path.abspath(os.fsdecode(target)),
+                   "kind": "safetensors", "step": log.step()}
+            log.saves.append(row)
+            out = real_save_file(tensors, target, *args, **kwargs)
+            row["size"] = _size(row["target"])
+            return out
 
         st.save_file = gn_save_file
 

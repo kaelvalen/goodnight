@@ -214,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     losses = LossTap(lambda: len(rec.steps))
     scheds = SchedulerTap()
     lines = LineCounter(roots)
+    log.step_of = lambda: len(rec.steps)
     rec.on_compile = lines.stop  # the eager probe covers compiled code
     result: dict = {"probe": spec["probe"], "status": "crashed", "startup_s": None, "wall_s": 0.0,
                     "steps": [], "error": None, "side_effects": None, "measures": {}}
@@ -263,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
         result["wall_s"] = time.perf_counter() - t_start
         if rec.steps:
             result["startup_s"] = (rec.t0 - t_start) + rec.steps[0]["t"]
+        for s in log.saves:  # rotated away by the script since? (disk forecast)
+            s["exists"] = os.path.exists(s["target"])
         result["side_effects"] = log.to_dict()
         result["measures"] = _measures(rec, loader, losses)
         result["measures"]["compiled"] = rec.compiled

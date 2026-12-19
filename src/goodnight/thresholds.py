@@ -94,3 +94,8 @@ FP16_NEAR = 0.25
 COVERAGE_MIN_HITS = 10
 COVERAGE_CAP = 50
 COVERAGE_MAX_LISTED = 10
+
+# Work at risk: only for runs known to take at least RUN_RISK_MIN_S; checkpoints further apart than
+# WORK_AT_RISK_MAX_S are a warning.
+RUN_RISK_MIN_S = 1800
+WORK_AT_RISK_MAX_S = 3600

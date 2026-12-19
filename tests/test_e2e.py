@@ -353,3 +353,19 @@ def test_check_api_under_plain_python(script):
     proc = subprocess.run([sys.executable, s.name], cwd=s.parent, env=env, capture_output=True, text=True, timeout=600)
     assert proc.returncode == 0 and proc.stdout.rstrip().endswith("Safe to sleep."), proc.stdout + proc.stderr
     assert (s.parent / "goodnight-report.json").exists()
+
+
+def test_move_then_chmod(script):
+    s = script("move_then_chmod.py")
+    proc, rep = run_goodnight(str(s))
+    assert proc.returncode == 0 and not [f for f in rep["findings"] if f["level"] == "FAIL"], proc.stdout
+    assert not (s.parent / "ckpts/model.ckpt").exists()
+
+
+def test_silenced_warning(script):
+    s = script("broken_leak_custom.py")
+    (s.parent / ".git").mkdir()
+    (s.parent / "goodnight.toml").write_text('ignore = [{ id = "leak", reason = "the leak is the test" }]\n')
+    proc, rep = run_goodnight(str(s))
+    assert not [f for f in rep["findings"] if f["id"] == "leak"] and [f["id"] for f in rep["silenced"]] == ["leak"]
+    assert "Silenced by goodnight.toml: 1 (leak)" in proc.stdout, proc.stdout

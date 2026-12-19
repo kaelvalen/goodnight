@@ -160,7 +160,7 @@ def install(policy: Policy, log: SideEffectLog) -> None:
     shared = _shared_dirs()
     real_open, real_os_open = builtins.open, os.open
     real_remove, real_unlink, real_rmdir = os.remove, os.unlink, os.rmdir
-    real_mkdir, real_utime = os.mkdir, os.utime
+    real_mkdir, real_utime, real_chmod = os.mkdir, os.utime, os.chmod
     real_copymode, real_copystat = shutil.copymode, shutil.copystat
     real_rename, real_replace, real_rmtree = os.rename, os.replace, shutil.rmtree
 
@@ -183,11 +183,19 @@ def install(policy: Policy, log: SideEffectLog) -> None:
         log.redirected[k] = str(target)
         return str(target)
 
+    def note_checkpoint(path, target) -> None:
+        # checkpoints written as bytes (Lightning: torch.save into a buffer, then a file) are saves too
+        real = key(path)
+        if real.endswith(CHECKPOINT_EXTS) and not any(s["real"] == real for s in log.saves):
+            log.saves.append({"real": real, "target": key(target), "step": log.step(),
+                              "kind": "safetensors" if real.endswith(".safetensors") else "torch"})
+
     def gn_open(file, mode="r", *args, **kwargs):
         if isinstance(file, int):
             return real_open(file, mode, *args, **kwargs)
         if any(c in mode for c in "wax+"):
             target = write_target(file, copy_existing=any(c in mode for c in "a+"))
+            note_checkpoint(file, target or file)
             if target is not None:
                 return real_open(target, mode, *args, **kwargs)
         elif key(file) in log.redirected:
@@ -217,6 +225,14 @@ def install(policy: Policy, log: SideEffectLog) -> None:
         if not isinstance(path, int) and is_protected(path, policy):
             return None  # touching an old file would change its mtime
         return real_utime(path, *args, **kwargs)
+
+    def gn_chmod(path, *args, **kwargs):
+        # fsspec (Lightning checkpoints) moves a temp file into place, then sets the target's mode
+        if not isinstance(path, int) and key(path) in log.redirected:
+            return real_chmod(log.redirected[key(path)], *args, **kwargs)
+        if not isinstance(path, int) and is_protected(path, policy):
+            return None
+        return real_chmod(path, *args, **kwargs)
 
     def metadata_copy(real):
         # copy/copy2 send the bytes through open() (redirected) and then chmod/utime the destination
@@ -258,12 +274,13 @@ def install(policy: Policy, log: SideEffectLog) -> None:
             for save in log.saves:  # atomic saves: torch.save(sd, "last.pt.tmp"); os.replace(..., "last.pt")
                 if save["target"] == key(src_real):
                     save["real"], save["target"] = key(dst), key(dst_real)
+            note_checkpoint(dst, dst_real)  # fsspec: a temp file moved into place
             return out
         return move
 
     # shortcut: os.path.exists and friends do not see redirected files; fine until a script branches on its own checkpoint existing (plan 2 short-epoch tests will show it)
     builtins.open = io.open = gn_open
-    os.open, os.mkdir, os.utime = gn_os_open, gn_mkdir, gn_utime
+    os.open, os.mkdir, os.utime, os.chmod = gn_os_open, gn_mkdir, gn_utime, gn_chmod
     shutil.copymode, shutil.copystat = metadata_copy(real_copymode), metadata_copy(real_copystat)
     _patch_bound_opens(gn_open)
     os.remove, os.unlink = guarded_delete(real_remove), guarded_delete(real_unlink)
@@ -272,6 +289,9 @@ def install(policy: Policy, log: SideEffectLog) -> None:
     shutil.rmtree = gn_rmtree
     _patch_writers(write_target, log)
     _patch_hub(log)
+
+
+CHECKPOINT_EXTS = (".ckpt", ".pt", ".pth", ".bin", ".safetensors")
 
 
 def _patch_bound_opens(gn_open) -> None:

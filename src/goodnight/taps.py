@@ -58,7 +58,11 @@ class _TappedIter:
 def loader_key(loader) -> tuple:
     """Loaders are often rebuilt every epoch: the training loader is recognized by what it is built from."""
     sampler = getattr(loader, "sampler", None)
-    return (type(loader.dataset).__qualname__, type(sampler).__name__ if sampler is not None else None,
+    try:
+        size = len(loader.dataset)  # a validation loader built like the training one differs here
+    except TypeError:
+        size = None
+    return (type(loader.dataset).__qualname__, size, type(sampler).__name__ if sampler is not None else None,
             loader.batch_size, type(loader.batch_sampler).__name__ if loader.batch_size is None else None,
             loader.drop_last)
 

@@ -328,6 +328,8 @@ def main(argv: list[str] | None = None) -> int:
             result["startup_s"] = (rec.t0 - t_start) + rec.steps[0]["t"]
         for s in log.saves:  # rotated away by the script since? (disk forecast)
             s["exists"] = os.path.exists(s["target"])
+            if "size" not in s and s["exists"]:  # written through open(): its size is known only now
+                s["size"] = os.path.getsize(s["target"])
         result["side_effects"] = log.to_dict()
         result["measures"] = _measures(rec, loader, losses)
         result["measures"]["compiled"] = rec.compiled
@@ -347,7 +349,8 @@ def main(argv: list[str] | None = None) -> int:
                 result["measures"]["schedule"] = describe(scheds, len(rec.steps),
                                                           loader.lengths.get(loader.train_loader_id),
                                                           spec.get("total_steps"),
-                                                          lr_changed=any(lr != lrs[0] for lr in lrs[1:]))
+                                                          lr_changed=any(lr != lrs[0] for lr in lrs[1:]),
+                                                          external=rec.external)
             except Exception as e:  # noqa: BLE001  goodnight's own failure is never a finding
                 result["measures"]["schedule"] = {"skipped": f"goodnight error: {e}"}
         if probe == "overfit":

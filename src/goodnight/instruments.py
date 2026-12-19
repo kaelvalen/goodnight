@@ -99,6 +99,7 @@ class Recorder:
         self.scalers: list = []  # GradScaler instances that scaled a loss
         self.stall_limit: int | None = None  # GradScaler updates in a row with no optimizer step before stopping
         self.stalled = False
+        self.external: tuple[int, str] | None = None  # the run's length from a framework's Trainer
         self._updates_since_step = 0
         self._watch_on = False
         self.loader = loader  # a LoaderTap, when one is installed
@@ -192,6 +193,9 @@ class Recorder:
             if not self.steps:
                 self.loader.mark_training_loader()
             wait = self.loader.close_step()
+        if not self.steps and self.external is None:
+            from .frameworks import total_from_stack
+            self.external = total_from_stack()
         lr = optimizer.param_groups[0].get("lr") if optimizer.param_groups else None
         self._pending[id(optimizer)] = {
             "i": len(self.steps),

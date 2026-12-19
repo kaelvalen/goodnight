@@ -79,7 +79,15 @@ def peak(sched, horizon: int) -> tuple[list[float], int]:
 
 
 def describe(tap: SchedulerTap, opt_steps: int, train_len: int | None, cli_total: int | None,
-             lr_changed: bool = False) -> dict:
+             lr_changed: bool = False, external: tuple[int, str] | None = None) -> dict:
+    out = _describe(tap, opt_steps, train_len, cli_total, lr_changed)
+    if out["total"] is None and external and not out["unread"]:
+        out["total"], out["total_from"] = external  # a framework's Trainer (HF, Lightning): optimizer steps
+    return out
+
+
+def _describe(tap: SchedulerTap, opt_steps: int, train_len: int | None, cli_total: int | None,
+              lr_changed: bool) -> dict:
     """measures["schedule"]: positions and totals in optimizer steps. "unread": the learning rate changes
     in a way goodnight cannot read ahead (several schedulers, or set by hand)."""
     out = {"kind": None, "sched_steps": tap.sched_steps, "opt_per_sched": None, "per": None, "total": cli_total,

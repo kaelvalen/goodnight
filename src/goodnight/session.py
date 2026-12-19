@@ -69,8 +69,9 @@ class Probe:
 EAGER = {"TORCHDYNAMO_DISABLE": "1"}
 
 def _overfit_applies(b: dict) -> bool | str:
-    if not (b.get("measures") or {}).get("loader"):
-        return "needs a DataLoader (goodnight.batch comes in a later version)"
+    m = b.get("measures") or {}
+    if not (m.get("loader") or m.get("api_batch")):
+        return "needs a DataLoader, or goodnight.batch(x, y) in your loop"
     if len({s["opt"] for s in b.get("steps") or []}) > 1:
         return "the script has several optimizers"
     return True

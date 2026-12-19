@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from conftest import run_goodnight
@@ -322,3 +323,33 @@ def test_margin_from_checkpoint(script, tmp_path):
 def test_step_gated_listed_when_compiled(script):
     proc, rep = run_goodnight(str(script("broken_step_gated_compiled.py")))
     assert "step_gated" in [f["id"] for f in rep["findings"]], proc.stdout
+
+
+def test_runs_with_project_venv(script):
+    s = script("healthy_classifier.py")
+    (s.parent / ".venv").symlink_to(Path(sys.executable).parent.parent)  # a project venv that holds torch
+    venv = s.parent / ".venv/bin"
+    env = os.environ | {"CUDA_VISIBLE_DEVICES": ""}
+    env.pop("VIRTUAL_ENV", None)
+    proc = subprocess.run([sys.executable, "-m", "goodnight.cli", s.name], cwd=s.parent, env=env,
+                          capture_output=True, text=True, timeout=600)
+    rep = json.loads((s.parent / "goodnight-report.json").read_text())
+    assert proc.returncode == 0 and rep["checked"]["python"] == str(venv / "python"), proc.stdout + proc.stderr
+    assert f"Python: {venv / 'python'}" in proc.stdout
+
+
+def test_custom_loop_with_batch(script):
+    proc, rep = run_goodnight(str(script("healthy_custom_batch.py")))
+    assert not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
+    assert "overfit one batch" in rep["checked"]["probes"], proc.stdout
+    proc, rep = run_goodnight(str(script("broken_leak_custom.py")))
+    [f] = [f for f in rep["findings"] if f["id"] == "leak"]
+    assert "7" in f["title"], f
+
+
+def test_check_api_under_plain_python(script):
+    s = script("healthy_check_api.py")
+    env = os.environ | {"CUDA_VISIBLE_DEVICES": "", "GOODNIGHT_BUDGET": "3m"}
+    proc = subprocess.run([sys.executable, s.name], cwd=s.parent, env=env, capture_output=True, text=True, timeout=600)
+    assert proc.returncode == 0 and proc.stdout.rstrip().endswith("Safe to sleep."), proc.stdout + proc.stderr
+    assert (s.parent / "goodnight-report.json").exists()

@@ -12,7 +12,8 @@ import traceback
 import warnings
 from pathlib import Path
 
-from . import ckpt, post
+from . import api, ckpt, post
+from .api import ProbeHooks
 from . import thresholds as T
 from .instruments import Recorder, StopProbe
 from .trends import memory_limit, memory_now
@@ -269,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:
 
         loader.on_new_epoch = new_epoch
     losses = LossTap(lambda: len(rec.steps))
+    api.HOOKS = ProbeHooks(probe == "overfit", lambda: len(rec.steps), losses.targets)
     scheds = SchedulerTap()
     lines = LineCounter(roots)
     log.step_of = lambda: len(rec.steps)
@@ -331,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
         result["measures"]["compiled"] = rec.compiled
         result["measures"]["scaler"] = rec.scaler
         result["measures"]["coverage"] = lines.counts
+        result["measures"]["api_batch"] = api.HOOKS.used
         result["measures"]["coverage_stopped"] = rec.compiled and probe != "eager"
         if probe == "baseline":
             series = [[s["i"], s["mem"]] for s in rec.steps if s["mem"] is not None]

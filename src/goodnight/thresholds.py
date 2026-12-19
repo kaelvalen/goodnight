@@ -72,3 +72,19 @@ OVERFIT_MIN_STEPS = 20
 
 # Schedule: a scheduler whose length is unknown is stepped this many times to find its peak.
 SCHED_HORIZON = 200_000
+
+# Memory slope: fitted from step MEM_SKIP_STEPS on (first steps allocate optimizer state, workers,
+# caches). Judged only with a good linear fit and a real growth over the window. provisional
+MEM_SKIP_STEPS = 10
+MEM_FIT_R2 = 0.9
+MEM_MIN_GROWTH = 32 * 2**20
+MEM_WARN_HOURS = 12  # total unknown: warn when memory runs out sooner than this
+
+# GradScaler: the scale halves on every overflow; early halvings are its normal calibration. provisional
+SCALER_SKIP_STEPS = 10
+SCALER_MIN_DROPS = 3
+SCALER_MIN_SCALE = 1.0
+
+# float16 activations: max |value| on the sampled steps against the largest float16. provisional
+FP16_LIMIT = 65504
+FP16_NEAR = 0.25

@@ -229,3 +229,20 @@ def test_cli_steps():
     for bad in (["--steps"], ["--steps", "lots", "train.py"]):
         proc = subprocess.run([sys.executable, "-m", "goodnight.cli", *bad], capture_output=True, text=True)
         assert proc.returncode == 2 and "--steps needs a whole number, like 20000" in proc.stderr
+
+
+@pytest.mark.parametrize("name,level,fid", [("broken_memory_leak.py", "FAIL", "memory_runs_out"),
+                                            ("broken_scaler_falling.py", "WARN", "scaler_falling"),
+                                            ("broken_fp16_activation.py", "WARN", "fp16_near_limit")])
+def test_slopes(script, name, level, fid):
+    proc, rep = run_goodnight(str(script(name)))
+    assert fid in [f["id"] for f in rep["findings"] if f["level"] == level], proc.stdout
+    if fid == "fp16_near_limit":
+        [f] = [f for f in rep["findings"] if f["id"] == fid]
+        assert f["where"].endswith(":13"), f
+
+
+def test_amp_that_settles_is_quiet(script):
+    proc, rep = run_goodnight(str(script("healthy_amp_settles.py")))
+    assert not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
+    assert any(r[2] < r[1] for r in rep["probes"]["baseline"]["scaler"]), rep["probes"]["baseline"]["scaler"][:5]

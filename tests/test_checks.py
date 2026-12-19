@@ -167,3 +167,67 @@ def test_short_epoch_crash_is_the_users_only_after_an_epoch_ended():
         fs = analyze(crashed(etype, ends))
         assert [(f.level, f.id) for f in fs] == [("UNSEEN", "short_epoch_inconclusive")], fs
         assert fs[0].title.startswith(f"The script crashed after goodnight shortened its epochs: {etype}: boom")
+
+
+MB = 2**20
+
+
+def timed(n, dt):
+    return [step(i, 1.0) | {"t": dt * i} for i in range(n)]
+
+
+def test_memory_judgement():
+    grow = [[i, 2**30 + 4 * MB * i] for i in range(50)]
+    mem = {"kind": "cuda", "series": grow, "limit": 16 * 2**30}
+    known = {"total": 100000, "total_from": "OneCycleLR"}
+    [f] = analyze_baseline(with_measures(timed(50, 1.2), memory=mem, schedule=known))
+    assert (f.level, f.id) == ("FAIL", "memory_runs_out") and f.title == "Memory runs out around step 3840 of 100000"
+    assert "grows 4.0 MB per optimizer step (R^2 = 1.000)" in f.evidence
+    [f] = analyze_baseline(with_measures(timed(50, 1.2), memory=mem, schedule={"total": None}))
+    assert (f.level, f.id) == ("WARN", "memory_grows") and "at this rate memory runs out after 1h15m" in f.title
+    assert analyze_baseline(with_measures(timed(50, 1.2), memory=mem, schedule={"total": 3000})) == []
+    small = {"kind": "rss", "series": [[i, 2**30 + 100_000 * i] for i in range(50)], "limit": 2**31}
+    assert analyze_baseline(with_measures(timed(50, 1.2), memory=small, schedule=known)) == []
+    warmup = {"kind": "rss", "series": [[i, 2**30 + (i * 50 * MB if i < 10 else 500 * MB)] for i in range(50)],
+              "limit": 2**33}
+    assert analyze_baseline(with_measures(timed(50, 1.2), memory=warmup, schedule=known)) == []
+
+
+def test_scaler_judgement():
+    def series(drops, n=50, s=65536.0):
+        out = []
+        for i in range(n):
+            after = s / 2 if i in drops else s
+            out.append([i, s, after])
+            s = after
+        return out
+
+    assert analyze_baseline(with_measures(timed(50, 0.1), scaler=series({1, 2, 4}))) == []
+    [f] = analyze_baseline(with_measures(timed(50, 0.1), scaler=series({12, 15, 19, 24})))
+    assert (f.level, f.id) == ("WARN", "scaler_falling")
+    assert "GradScaler scale fell from 65536 to 4096 after step 10: fp16 values overflow more and more" in f.evidence
+    [f] = analyze_baseline(with_measures(timed(50, 0.1), scaler=series(set(range(1, 18)))))
+    assert f.id == "scaler_falling"
+
+
+def test_fp16_judgement():
+    rows = [{"where": "train.py:30", "op": "linear", "max": 41000.0}, {"where": "train.py:31", "op": "relu", "max": 900.0}]
+    [f] = analyze_baseline(with_measures(timed(5, 0.1), fp16_max=rows))
+    assert (f.level, f.id, f.where) == ("WARN", "fp16_near_limit", "train.py:30")
+    assert "float16 values reach 41000 at train.py:30 (linear); float16 overflows at 65504" in f.evidence
+
+
+def test_memory_within_one_epoch_is_a_warning():
+    """Memory that grows inside an epoch may be freed at its end (predictions kept for an epoch metric)."""
+    grow = [[i, 2**30 + 4 * MB * i] for i in range(50)]
+    mem = {"kind": "cuda", "series": grow, "limit": 16 * 2**30}
+    known = {"total": 100000, "total_from": "OneCycleLR"}
+    [f] = analyze_baseline(with_measures(timed(50, 1.2), memory=mem, schedule=known, train_len=2000))
+    assert (f.level, f.id) == ("WARN", "memory_grows")
+    assert "unless it is freed at the end of each epoch (2000 steps)" in f.title
+    [f] = analyze_baseline(with_measures(timed(50, 1.2), memory=mem, schedule=known, train_len=16))
+    assert (f.level, f.id) == ("FAIL", "memory_runs_out")  # grew across 3 epoch ends: not freed per epoch
+    [f] = analyze_baseline(with_measures(timed(50, 1.2), memory=mem, schedule=known, train_len=3000))
+    assert (f.level, f.id) == ("WARN", "memory_grows")
+    [f] = analyze_baseline(with_measures(timed(50, 1.2), memory=mem, schedule=known, train_len=3900))
+    assert (f.level, f.id) == ("FAIL", "memory_runs_out")  # runs out inside the first epoch: certain

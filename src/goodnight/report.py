@@ -2,7 +2,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .findings import Finding
+from .findings import Finding, duration
 
 SAFE = "Safe to sleep."
 NOT_SAFE = "Don't go to bed yet."
@@ -37,8 +37,7 @@ def _count(n: int, one: str, many: str) -> str:
 
 
 def _duration(s: float) -> str:
-    s = round(s)
-    return f"{s}s" if s < 60 else f"{s // 60}m{s % 60:02d}s"
+    return duration(s)
 
 
 def _protection_line(p: dict[str, int]) -> str | None:

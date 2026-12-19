@@ -15,6 +15,7 @@ from pathlib import Path
 from . import ckpt, post
 from . import thresholds as T
 from .instruments import Recorder, StopProbe
+from .trends import memory_limit, memory_now
 from .schedule import SchedulerTap, describe
 from .taps import LoaderTap, LossTap
 from .watch import ClampWatch, NanWatch, user_path
@@ -260,6 +261,13 @@ def main(argv: list[str] | None = None) -> int:
         result["side_effects"] = log.to_dict()
         result["measures"] = _measures(rec, loader, losses)
         result["measures"]["compiled"] = rec.compiled
+        result["measures"]["scaler"] = rec.scaler
+        if probe == "baseline":
+            series = [[s["i"], s["mem"]] for s in rec.steps if s["mem"] is not None]
+            kind = memory_now()[0]
+            result["measures"]["train_len"] = loader.lengths.get(loader.train_loader_id)
+            result["measures"]["memory"] = ({"kind": kind, "series": series,
+                                             "limit": memory_limit(kind, series[0][1])} if series else None)
         if probe == "baseline":
             try:
                 result["measures"]["schedule"] = describe(scheds, len(rec.steps),
@@ -289,6 +297,8 @@ def main(argv: list[str] | None = None) -> int:
                                         [{"where": w, "op": s["op"], "bounds": s["bounds"], "elements": s["elements"],
                                           "sat": s["saturated"] / s["elements"]}
                                          for w, s in clamps.sites.items() if s["elements"]])
+        if probe in ("baseline", "eager") and not (rec.compiled and probe != "eager"):
+            result["measures"]["fp16_max"] = clamps.fp16_rows()
         if probe == "baseline" and result["status"] in ("done", "finished") and not stopping["timeout"]:
             result["measures"] |= _post(rec, loader, losses)
         with real_open(spec["result"], "w") as f:

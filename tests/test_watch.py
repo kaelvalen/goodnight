@@ -65,3 +65,12 @@ def test_nan_watch_ignores_masking_and_inherited_nan():
         torch.randn(4, 4).masked_fill(mask, float("-inf")).softmax(-1)
         torch.tensor([float("nan"), 1.0]) * 2
     assert watch.origin is None and watch.first_inf is None
+
+
+def test_fp16_max():
+    watch = ClampWatch(HERE)
+    with watch:
+        y = torch.full((4,), 20000.0, dtype=torch.half) * 1.5
+        z = torch.ones(3) * 2  # float32: not recorded
+    row = max(watch.fp16_rows(), key=lambda r: r["max"])
+    assert row["where"].startswith("test_watch.py:") and row["max"] >= 16376 and row["op"] == "mul"

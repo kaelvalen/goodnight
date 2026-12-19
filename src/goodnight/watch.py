@@ -67,13 +67,24 @@ class ClampWatch(TorchFunctionMode):
         super().__init__()
         self.roots = roots
         self.sites: dict[str, dict] = {}
+        self.fp16: dict[tuple, torch.Tensor] = {}  # (where, op) -> max |value|, kept on device: no sync per op
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
         kwargs = kwargs or {}
         if func in CLAMPS and args and isinstance(args[0], torch.Tensor) and torch.is_grad_enabled() \
                 and args[0].requires_grad and args[0].is_floating_point():
             self._measure(func, args, kwargs)  # before the call: clamp_ changes its input
-        return func(*args, **kwargs)
+        out = func(*args, **kwargs)
+        if isinstance(out, torch.Tensor) and out.dtype == torch.float16 and out.numel():
+            m = out.detach().abs().amax().float()
+            key = (user_frame(self.roots) or "<unknown>", getattr(func, "__name__", str(func)))
+            old = self.fp16.get(key)
+            self.fp16[key] = m if old is None else torch.maximum(old, m.to(old.device))
+        return out
+
+    def fp16_rows(self) -> list[dict]:
+        rows = [{"where": w, "op": op, "max": float(m)} for (w, op), m in self.fp16.items()]
+        return [r for r in rows if r["max"] == r["max"]]  # nan: the NaN checks own it
 
     def _measure(self, func, args, kwargs):
         x = args[0].detach()

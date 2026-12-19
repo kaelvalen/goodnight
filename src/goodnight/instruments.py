@@ -8,6 +8,8 @@ import torch
 import torch.nn.modules.module as module_hooks
 import torch.optim.optimizer as optimizer_hooks
 
+from .trends import memory_now
+
 
 class StopProbe(BaseException):
     """Ends a probe; a BaseException so a script's `except Exception` does not swallow it."""
@@ -109,6 +111,7 @@ class Recorder:
         self.last_call: tuple | None = None  # (root, args, kwargs, training flag of each module) of the latest step
         self.channels: dict[str, list] = {}  # input name -> [min per channel, max per channel, samples]
         self._captured_step = -1
+        self.scaler: list[list[float]] = []  # [step, scale before, scale after] per GradScaler.update
 
     # hooks
 
@@ -190,7 +193,7 @@ class Recorder:
             "grads": grads,
             "none_grads": [self.param_names[id(p)] for p in live if p.grad is None],
             "nonfinite": nonfinite,
-            "mem": torch.cuda.memory_allocated() if torch.cuda.is_initialized() else None,
+            "mem": memory_now()[1],
             "wait": wait,
             "lr": float(lr) if lr is not None else None,
         }
@@ -279,6 +282,18 @@ class Recorder:
                 return scaled
 
             cls.scale = scale
+            if "update" in vars(cls):
+                real_update = cls.update
+
+                def update(scaler, *args, _real=real_update, **kwargs):
+                    before = scaler.get_scale()
+                    out = _real(scaler, *args, **kwargs)
+                    if scaler.is_enabled():
+                        self.scaler.append([len(self.steps), before, scaler.get_scale()])
+                    return out
+
+                cls.update = update
+                self._restore.append((cls, "update", real_update))
             self._restore.append((cls, "scale", real_scale))
         return self
 

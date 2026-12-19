@@ -4,7 +4,8 @@ import math
 from collections import defaultdict
 
 from . import thresholds as T
-from .findings import Finding
+from .findings import Finding, duration
+from .trends import fit_line
 
 MIN_RECORDS_FOR_DEAD = 3
 
@@ -203,11 +204,83 @@ def _not_checked(m: dict) -> list[Finding]:
     return [Finding("UNSEEN", "not_checked", "Not checked: " + ", ".join(parts))] if parts else []
 
 
+def step_seconds(steps: list[dict]) -> float | None:
+    """Median optimizer-step interval after the warm-up steps."""
+    ts = [s["t"] for s in steps[T.MEM_SKIP_STEPS:]]
+    gaps = sorted(b - a for a, b in zip(ts, ts[1:]))
+    return gaps[len(gaps) // 2] if gaps else None
+
+
+def _memory(steps: list[dict], m: dict) -> list[Finding]:
+    if "memory" in m and not m["memory"]:
+        return [Finding("UNSEEN", "memory_unknown", "Memory growth was not measured on this platform")]
+    mem = m.get("memory")
+    pts = [p for p in (mem or {}).get("series", []) if p[0] >= T.MEM_SKIP_STEPS]
+    if len(pts) < 10 or not mem.get("limit"):
+        return []
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    slope, icept, r2 = fit_line(xs, ys)
+    if r2 < T.MEM_FIT_R2 or slope * (xs[-1] - xs[0]) < T.MEM_MIN_GROWTH:
+        return []
+    out_at = math.ceil((mem["limit"] - icept) / slope)
+    what = "GPU memory" if mem["kind"] == "cuda" else "memory"
+    evidence = (f"grows {slope / 2**20:.1f} MB per optimizer step (R^2 = {r2:.3f})",
+                f"{what} in use {ys[-1] / 2**30:.2f} GB at step {xs[-1]}, about {mem['limit'] / 2**30:.1f} GB available")
+    # growth inside one epoch may be freed at its end (outputs kept for an epoch metric): a fact only
+    # when it runs out inside the first epoch, or when the baseline already crossed an epoch end
+    epoch = m.get("train_len")
+    maybe_freed = bool(epoch) and xs[-1] < epoch < out_at
+    caveat = f", unless it is freed at the end of each epoch ({epoch} steps)" if maybe_freed else ""
+    keep = ("something keeps every step alive, like a list of outputs or losses that are not .item()",)
+    total = (m.get("schedule") or {}).get("total")
+    if total:
+        if out_at >= total:
+            return []
+        if maybe_freed:
+            return [Finding("WARN", "memory_grows", f"Memory runs out around step {out_at} of {total}{caveat}",
+                            evidence + keep)]
+        return [Finding("FAIL", "memory_runs_out", f"Memory runs out around step {out_at} of {total}", evidence + keep)]
+    step_s = step_seconds(steps)
+    if step_s is None:
+        return []
+    left = (out_at - xs[-1]) * step_s
+    if left > T.MEM_WARN_HOURS * 3600:
+        return []
+    return [Finding("WARN", "memory_grows",
+                    f"Memory keeps growing: at this rate memory runs out after {duration(left)}{caveat}",
+                    evidence + keep + ("pass --steps N to know whether the run ends first",))]
+
+
+def _scaler(m: dict) -> list[Finding]:
+    rows = m.get("scaler") or []
+    late = [r for r in rows if r[0] >= T.SCALER_SKIP_STEPS]
+    if not late:
+        return []
+    drops = sum(1 for r in late if r[2] < r[1])
+    final = late[-1][2]
+    if drops < T.SCALER_MIN_DROPS and final >= T.SCALER_MIN_SCALE:
+        return []
+    return [Finding("WARN", "scaler_falling", "The GradScaler scale keeps falling",
+                    (f"GradScaler scale fell from {late[0][1]:g} to {final:g} after step {T.SCALER_SKIP_STEPS}: "
+                     "fp16 values overflow more and more", f"{drops} drops in {len(late)} updates"))]
+
+
+def _fp16(m: dict) -> list[Finding]:
+    rows = [r for r in m.get("fp16_max") or [] if r["max"] >= T.FP16_NEAR * T.FP16_LIMIT]
+    if not rows:
+        return []
+    top = max(rows, key=lambda r: r["max"])
+    return [Finding("WARN", "fp16_near_limit", "float16 values come close to the largest float16",
+                    tuple(f"float16 values reach {r['max']:g} at {r['where']} ({r['op']}); float16 overflows at 65504"
+                          for r in sorted(rows, key=lambda r: -r["max"])[:3]), top["where"])]
+
+
 def analyze_baseline(result: dict) -> list[Finding]:
     steps = result.get("steps") or []
     m = result.get("measures") or {}
     findings = (_crash(result) + _nonfinite(steps) + _dead(steps) + _tail(m) + _initial_loss(m) + _loader(m)
-                + _clamps(m) + _inputs(m) + _leak(m) + _train_eval(m) + _not_checked(m))
+                + _clamps(m) + _inputs(m) + _leak(m) + _train_eval(m) + _memory(steps, m) + _scaler(m)
+                + _fp16(m) + _not_checked(m))
     findings.sort(key=lambda f: ("FAIL", "WARN", "UNSEEN").index(f.level))
     if not steps and result["status"] in ("done", "finished"):
         findings.append(Finding("UNSEEN", "no_steps", "goodnight saw no optimizer step; nothing was checked"))

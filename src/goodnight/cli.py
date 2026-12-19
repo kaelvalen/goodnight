@@ -1,19 +1,21 @@
 """goodnight [--budget 8m] [--report-dir DIR] (SCRIPT | -m MODULE) [ARGS...]"""
 
 import re
+import os
 import sys
 from pathlib import Path
 
 from .report import exit_code, render_text, write_files
 from .session import Target, run_session
 
-USAGE = """usage: goodnight [--budget 8m] [--steps N] [--report-dir DIR] (SCRIPT | -m MODULE) [ARGS...]
+USAGE = """usage: goodnight [--budget 8m] [--steps N] [--from-checkpoint PATH] [--report-dir DIR] (SCRIPT | -m MODULE) [ARGS...]
 
 Runs your training script for a few minutes before the long run and tells you whether it is safe
 to go to sleep. Everything after SCRIPT (or -m MODULE) is passed to your script unchanged.
 
   --budget TIME      time for all probes: 90s, 8m, 1h (default 8m)
   --steps N          optimizer steps of the full run, when your scheduler does not say (for the ETA)
+  --from-checkpoint PATH  test the learning-rate margin from these weights instead of fresh ones
   --report-dir DIR   where goodnight-report.md/.json go (default: the script's directory)
 """
 
@@ -26,7 +28,7 @@ def parse_budget(text: str) -> int:
 
 
 def _parse(argv: list[str]) -> tuple[Target, int, Path | None]:
-    budget, report_dir, steps, i = "8m", None, None, 0
+    budget, report_dir, steps, from_ckpt, i = "8m", None, None, None, 0
     while i < len(argv):
         a = argv[i]
         if a in ("-h", "--help"):
@@ -38,6 +40,12 @@ def _parse(argv: list[str]) -> tuple[Target, int, Path | None]:
             steps = int(argv[i + 1])
             i += 2
             continue
+        if a == "--from-checkpoint":
+            if i + 1 >= len(argv) or not os.path.isfile(argv[i + 1]):
+                raise ValueError(f"--from-checkpoint: no such file: {argv[i + 1] if i + 1 < len(argv) else ''}")
+            from_ckpt = os.path.abspath(argv[i + 1])
+            i += 2
+            continue
         if a in ("--budget", "--report-dir") and i + 1 >= len(argv):
             raise ValueError(f"{a} needs a value, like {'8m' if a == '--budget' else './reports'}")
         if a in ("--budget", "--report-dir"):
@@ -47,11 +55,13 @@ def _parse(argv: list[str]) -> tuple[Target, int, Path | None]:
                 report_dir = Path(argv[i + 1])
             i += 2
         elif a == "-m" and i + 1 < len(argv):
-            return Target(None, argv[i + 1], argv[i + 2:], Path.cwd(), steps), parse_budget(budget), report_dir
+            return (Target(None, argv[i + 1], argv[i + 2:], Path.cwd(), steps, from_ckpt), parse_budget(budget),
+                    report_dir)
         elif a.startswith("-"):
             raise ValueError(f"unknown option {a}\n\n{USAGE}")
         else:
-            return Target(Path(a), None, argv[i + 1:], Path.cwd(), steps), parse_budget(budget), report_dir
+            return (Target(Path(a), None, argv[i + 1:], Path.cwd(), steps, from_ckpt), parse_budget(budget),
+                    report_dir)
     raise ValueError(USAGE)
 
 

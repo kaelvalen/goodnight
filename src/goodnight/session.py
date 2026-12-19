@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import thresholds as T
-from .checks import analyze, margin_findings
+from .checks import analyze, margin_findings, step_seconds
 from .coverage import step_gated
 from .forecast import disk, forecast, judge
 from .findings import Finding
@@ -29,6 +29,7 @@ class Target:
     args: list[str]
     cwd: Path
     steps: int | None = None  # --steps: the full run's optimizer steps
+    from_checkpoint: str | None = None  # --from-checkpoint: LR margin from these weights, not fresh ones
 
     def label(self) -> str:
         return str(self.script) if self.script else f"-m {self.module}"
@@ -144,35 +145,69 @@ def _forecast(base: dict, results: list[dict]) -> tuple[dict, dict | None]:
     return fc, dsk
 
 
+def margin_mode(startup: float, step_s: float, remaining: float, branches: int = len(T.LR_MULTS)) -> str | None:
+    """replay: one fresh run per multiplier; snapshot: one run, state put back between multipliers."""
+    span = T.LR_RAMP_STEPS + T.LR_HOLD_STEPS
+    if branches * (startup + (T.LR_NORMAL_STEPS + span) * step_s) * 1.2 <= remaining:
+        return "replay"
+    if startup + (T.LR_NORMAL_STEPS + branches * span) * step_s <= remaining:
+        return "snapshot"
+    return None
+
+
+def probe_timeout(remaining: float, startup: float, steps: int, step_s: float | None) -> float:
+    """A probe gets twice what it should take, so one stuck probe cannot eat the whole budget."""
+    return min(remaining, 2 * (startup + steps * (step_s or 0.0)) + 30)
+
+
 def _margin(target: Target, base: dict, tmpdir: Path, t0: float, budget_s: float, startup: float,
-            results: list, ran: list, skipped_budget: list) -> list[Finding]:
+            results: list, ran: list, skipped_budget: list) -> tuple[list[Finding], str | None]:
+    """Findings, and goodnight's own error when --from-checkpoint matched no model."""
     opts = {s["opt"] for s in base["steps"]}
     if len(opts) > 1:
-        return [Finding("UNSEEN", "lr_margin_not_applicable", "LR margin: the script has several optimizers")]
+        return [Finding("UNSEEN", "lr_margin_not_applicable", "LR margin: the script has several optimizers")], None
     if all(s.get("lr") is None for s in base["steps"]):
-        return [Finding("UNSEEN", "lr_margin_not_applicable", "LR margin: no learning rate seen")]
+        return [Finding("UNSEEN", "lr_margin_not_applicable", "LR margin: no learning rate seen")], None
     schedule = (base.get("measures") or {}).get("schedule") or {}
     scheduled = bool(schedule.get("kind")) and bool(schedule.get("peak"))
-    mults = T.LR_MULTS if scheduled else (2.0,)  # without a scheduler the baseline already ran at 1x
-    branches = []
-    for i, mult in enumerate(mults):
+    mults = list(T.LR_MULTS) if scheduled else [2.0]  # without a scheduler the baseline already ran at 1x
+    step_s = step_seconds(base["steps"]) or 0.0
+    span = T.LR_RAMP_STEPS + T.LR_HOLD_STEPS
+    mode = margin_mode(startup, step_s, budget_s - (time.monotonic() - t0), len(mults))
+    if mode is None:
+        skipped_budget.append("LR margin")
+        return [], None
+    runs = [[m] for m in mults] if mode == "replay" or len(mults) == 1 else [mults]
+    branches, out = [], []
+    for run in runs:
         remaining = budget_s - (time.monotonic() - t0)
-        if remaining < 1.2 * startup + 20:
-            skipped_budget += [f"LR margin {m:g}x" for m in mults[i:]]
-            break
-        spec = _spec(target, f"lr_margin_{mult:g}", T.LR_NORMAL_STEPS + T.LR_RAMP_STEPS + T.LR_HOLD_STEPS, tmpdir)
-        spec |= {"probe": "lr_margin", "mult": mult, "peak": schedule.get("peak") if scheduled else None}
-        res = run_probe(spec, timeout_s=remaining)
-        res["key"] = f"lr_margin_{mult:g}"
+        steps = T.LR_NORMAL_STEPS + len(run) * span
+        key = f"lr_margin_{run[0]:g}" if len(run) == 1 else "lr_margin_snapshot"
+        spec = _spec(target, key, steps, tmpdir)
+        spec |= {"probe": "lr_margin", "mults": run, "peak": schedule.get("peak") if scheduled else None,
+                 "mode": "checkpoint" if target.from_checkpoint else ("replay" if len(run) == 1 else "snapshot"),
+                 "from_checkpoint": target.from_checkpoint}
+        res = run_probe(spec, timeout_s=probe_timeout(remaining, startup, steps, step_s))
+        res["key"] = key
         results.append(res)
-        ran.append(f"LR margin {mult:g}x")
-        b = (res.get("measures") or {}).get("branch")
-        if not b:
+        m = res.get("measures") or {}
+        if target.from_checkpoint:
+            fc = m.get("from_checkpoint") or {}
+            if fc.get("error") or not fc.get("loaded"):
+                why = f" ({fc['error']})" if fc.get("error") else ""
+                return [], f"--from-checkpoint: {target.from_checkpoint} holds no state dict that matches the model{why}"
+        ran.append(f"LR margin {run[0]:g}x" if len(run) == 1 else
+                   "LR margin " + ", ".join(f"{x:g}x" for x in run) + " (snapshots)")
+        got = m.get("branches") or []
+        branches += got
+        if len(run) > 1:
+            out.append(Finding("UNSEEN", "lr_margin_snapshot",
+                               "The LR margin used one run with snapshots: state outside torch objects (counters in "
+                               "your code, a pool in a plain list, the data loader position) was not restored "
+                               "between branches"))
+        if len(got) < len(run) or any(b["diverged"] for b in got):
             break
-        branches.append(b)
-        if b["diverged"]:
-            break
-    return margin_findings(branches, schedule)
+    return margin_findings(branches, schedule) + out, None
 
 
 def _step_gated(results: list[dict], target: Target) -> list[Finding]:
@@ -235,7 +270,8 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
             if remaining < 1.2 * startup + 20:
                 skipped_budget.append(probe.label)
                 continue
-            res = run_probe(_spec(target, probe.name, probe.steps(base), tmpdir, probe.env), timeout_s=remaining)
+            res = run_probe(_spec(target, probe.name, probe.steps(base), tmpdir, probe.env),
+                            timeout_s=probe_timeout(remaining, startup, probe.steps(base), step_seconds(base["steps"])))
             results.append(res)
             ran.append(probe.label)
             if probe.name == "nan_origin":
@@ -245,7 +281,9 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
                 if not any(_same_crash(f, g) for g in findings):
                     findings.append(f)
         if base["steps"] and not crashed:
-            findings += _margin(target, base, tmpdir, t0, budget_s, startup, results, ran, skipped_budget)
+            more, error_margin = _margin(target, base, tmpdir, t0, budget_s, startup, results, ran, skipped_budget)
+            findings += more
+            error = error or error_margin
         findings += _step_gated(results, target)
         fc, dsk = _forecast(base, results)
         findings += judge(fc, dsk)

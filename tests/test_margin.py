@@ -5,7 +5,8 @@ import pytest
 import torch
 
 from goodnight.checks import margin_findings
-from goodnight.margin import MarginDriver, diverged
+from goodnight.margin import MarginDriver, SnapshotDriver, diverged
+from goodnight.session import margin_mode
 
 
 def test_driver_ramps_and_restores():
@@ -63,3 +64,47 @@ def test_margin_judgement():
     assert margin_findings([branch(m, False) for m in (0.25, 1.0, 2.0)], sched) == []
     [f] = margin_findings([branch(2.0, True)], {"kind": None, "peak": None})
     assert f.title == "Thin learning-rate margin: stable at its learning rate, diverges at 2x"
+
+
+def _loop(n, driver=None):
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.ReLU(), torch.nn.Linear(8, 1))
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-2)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=50)
+    if driver is not None:
+        driver.objects = lambda: ([model], [sched], [])
+        driver.install()
+    try:
+        for _ in range(n):
+            x = torch.randn(16, 4)
+            loss = model(x).pow(2).mean()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            sched.step()
+    finally:
+        if driver is not None:
+            driver.remove()
+    return model, opt, sched
+
+
+def test_snapshot_restores():
+    driver = SnapshotDriver([0.25, 2.0], None, normal=2, ramp=2, hold=2)
+    model, opt, sched = _loop(2 + 2 * 4, driver)
+    rng = torch.rand(1)
+    ref_model, ref_opt, ref_sched = _loop(2)
+    assert torch.equal(rng, torch.rand(1))
+    assert driver.done == 2 and len(driver.applied) == 10
+    for a, b in zip(model.parameters(), ref_model.parameters()):
+        assert torch.equal(a, b)
+    for pa, pb in zip(model.parameters(), ref_model.parameters()):
+        sa, sb = opt.state[pa], ref_opt.state[pb]
+        assert all(torch.equal(sa[k], sb[k]) for k in ("exp_avg", "exp_avg_sq", "step"))
+    assert sched.last_epoch == ref_sched.last_epoch and opt.param_groups[0]["lr"] == ref_opt.param_groups[0]["lr"]
+    assert all(p.grad is None for p in model.parameters())
+
+
+def test_mode_choice():
+    assert margin_mode(startup=120, step_s=0.5, remaining=300) == "snapshot"
+    assert margin_mode(startup=2, step_s=0.5, remaining=300) == "replay"
+    assert margin_mode(startup=280, step_s=0.5, remaining=300) is None

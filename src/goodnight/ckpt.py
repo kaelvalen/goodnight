@@ -106,3 +106,23 @@ def roundtrip(path: str, kind: str, roots: list[torch.nn.Module]) -> dict:
     if best is not None:
         row.update(best[1])
     return row
+
+
+def read(path: str):
+    """The user's own --from-checkpoint file: the same trust as their script."""
+    return _load(path, "safetensors" if path.endswith(".safetensors") else "torch")[0]
+
+
+def load_into(obj, model: torch.nn.Module) -> str | None:
+    """Load the saved dict that matches `model` cleanly (every key, every shape); its label, or None."""
+    real = model.state_dict()
+    mine = {_strip(k): k for k in real}
+    for label, sd in _candidates(obj):
+        whole = {_strip(k): v for k, v in sd.items() if isinstance(v, torch.Tensor)}
+        for prefix in _prefixes(whole, {k: None for k in mine}):
+            saved = {k[len(prefix):]: v for k, v in whole.items() if k.startswith(prefix)}
+            if mine.keys() <= saved.keys() and all(saved[k].shape == real[mine[k]].shape for k in mine):
+                model.load_state_dict({mine[k]: saved[k] for k in mine})
+                where = ", ".join(x for x in (label, f"under '{prefix}'" if prefix else "") if x)
+                return f"{type(model).__name__} ({where})" if where else type(model).__name__
+    return None

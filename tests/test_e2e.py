@@ -274,3 +274,45 @@ def test_lr_margin_e2e(script):
         proc, rep = run_goodnight(str(script(name)))
         assert not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
         assert "LR margin 2x" in rep["checked"]["probes"], proc.stdout
+
+
+def test_cli_from_checkpoint(tmp_path):
+    proc = subprocess.run([sys.executable, "-m", "goodnight.cli", "--from-checkpoint", str(tmp_path / "nope.pt"),
+                           "train.py"], capture_output=True, text=True)
+    assert proc.returncode == 2 and "--from-checkpoint: no such file" in proc.stderr
+
+
+def test_margin_snapshot_when_startup_is_slow(script):
+    from goodnight.session import Target, run_session
+    s = script("healthy_slow_startup.py")
+    rep = run_session(Target(s, None, [], s.parent), budget_s=120)
+    levels = {f.id: f.level for f in rep.findings}
+    assert levels.get("lr_margin_snapshot") == "UNSEEN", rep.findings
+    assert not [f for f in rep.findings if f.level in ("FAIL", "WARN")], rep.findings
+    assert [b["mult"] for b in rep.probes["lr_margin_snapshot"]["branches"]] == [0.25, 1.0, 2.0]
+
+
+def test_margin_from_checkpoint(script, tmp_path):
+    import torch
+
+    from goodnight.session import Target, run_session
+    s = script("broken_lr_peak.py")
+    torch.manual_seed(1)
+    model = torch.nn.Linear(16, 1)  # trained at a safe rate: the run's weights after warmup
+    opt = torch.optim.SGD(model.parameters(), lr=0.05)
+    x = torch.randn(4096, 16) * 3
+    y = x @ torch.randn(16, 1)
+    for _ in range(300):
+        loss = torch.nn.functional.mse_loss(model(x[:64]), y[:64])
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    torch.save({"model": model.state_dict(), "step": 2000}, tmp_path / "step2000.pt")
+    rep = run_session(Target(s, None, [], s.parent, from_checkpoint=str(tmp_path / "step2000.pt")), budget_s=480)
+    [f] = [f for f in rep.findings if f.id == "lr_margin"]
+    assert f.level == "WARN", rep.findings
+    modes = {b["mode"] for k, m in rep.probes.items() if k.startswith("lr_margin") for b in m["branches"]}
+    assert modes == {"checkpoint"}
+    torch.save({"model": torch.nn.Linear(8, 1).state_dict()}, tmp_path / "other.pt")
+    rep = run_session(Target(s, None, [], s.parent, from_checkpoint=str(tmp_path / "other.pt")), budget_s=480)
+    assert "holds no state dict that matches the model" in (rep.goodnight_error or ""), rep.goodnight_error

@@ -17,7 +17,7 @@ from . import thresholds as T
 from .instruments import Recorder, StopProbe
 from .trends import memory_limit, memory_now
 from .coverage import LineCounter
-from .margin import MarginDriver, diverged
+from .margin import MarginDriver, SnapshotDriver, diverged
 from .schedule import SchedulerTap, describe
 from .taps import LoaderTap, LossTap
 from .watch import ClampWatch, NanWatch, user_path
@@ -92,15 +92,28 @@ def _roundtrips(saves: list[dict], roots, main=None) -> list[dict]:
     return rows
 
 
-def _branch(mult: float, steps: list[dict], result: dict) -> dict:
-    n = T.LR_NORMAL_STEPS
+def _branches(mults: list[float], steps: list[dict], result: dict, mode: str) -> list[dict]:
+    """One row per multiplier that ran to its end, or diverged on the way; an unfinished quiet one ends the list."""
+    n, span = T.LR_NORMAL_STEPS, T.LR_RAMP_STEPS + T.LR_HOLD_STEPS
     losses = [s["loss"] for s in steps]
-    bad, why = diverged(losses[max(0, n - 5):n], losses[n:], T.LR_RAMP_STEPS)
-    e = result.get("error")
-    if not bad and result["status"] == "crashed" and e and len(steps) >= n:
-        bad, why = True, f"the script raised {e['type']}: {e['message']} at step {len(steps)}"
-    return {"mult": mult, "mode": "replay", "pre_loss": losses[n - 1] if len(losses) >= n else None,
-            "losses": losses[n:], "diverged": bad, "reason": why, "steps": len(steps)}
+    if len(losses) < n:
+        return []
+    pre = losses[n - 5:n]
+    out = []
+    for b, mult in enumerate(mults):
+        part = losses[n + b * span:n + (b + 1) * span]
+        bad, why = diverged(pre, part, T.LR_RAMP_STEPS)
+        done = len(part) == span
+        e = result.get("error")
+        if not bad and not done and result["status"] == "crashed" and e:
+            bad, why = True, f"the script raised {e['type']}: {e['message']} at step {len(steps)}"
+        if not (bad or done):
+            break
+        out.append({"mult": mult, "mode": mode, "pre_loss": losses[n - 1], "losses": part,
+                    "diverged": bad, "reason": why})
+        if not done:
+            break
+    return out
 
 
 def torch_anomaly(traces: list[str]) -> None:
@@ -212,9 +225,33 @@ def main(argv: list[str] | None = None) -> int:
     else:
         rec = Recorder(spec["steps"], loader, clamps, T.CLAMP_SAMPLE_STEPS, watch_compiled=probe == "eager")
     driver = None
+    from_ckpt = {"loaded": [], "error": None}
     if probe == "lr_margin":
-        driver = MarginDriver(spec["mult"], spec.get("peak"), T.LR_NORMAL_STEPS, T.LR_RAMP_STEPS, T.LR_HOLD_STEPS)
-        rec.max_steps = T.LR_NORMAL_STEPS + T.LR_RAMP_STEPS + T.LR_HOLD_STEPS
+        mults = spec["mults"]
+        if len(mults) > 1:
+            driver = SnapshotDriver(mults, spec.get("peak"), T.LR_NORMAL_STEPS, T.LR_RAMP_STEPS, T.LR_HOLD_STEPS)
+            driver.objects = lambda: ([r for r in rec.roots if next(r.parameters(), None) is not None],
+                                      scheds.schedulers, rec.scalers)
+        else:
+            driver = MarginDriver(mults[0], spec.get("peak"), T.LR_NORMAL_STEPS, T.LR_RAMP_STEPS, T.LR_HOLD_STEPS)
+        rec.max_steps = T.LR_NORMAL_STEPS + len(mults) * (T.LR_RAMP_STEPS + T.LR_HOLD_STEPS)
+        if spec.get("from_checkpoint"):
+            held: list = []
+
+            def on_root(module):
+                if next(module.parameters(), None) is None or from_ckpt["error"]:
+                    return
+                try:
+                    if not held:
+                        held.append(ckpt.read(spec["from_checkpoint"]))
+                    label = ckpt.load_into(held[0], module)
+                except Exception as e:  # noqa: BLE001  reported as goodnight's error, with the reason
+                    from_ckpt["error"] = f"{type(e).__name__}: {e}"
+                    return
+                if label is not None:
+                    from_ckpt["loaded"].append(label)
+
+            rec.on_root = on_root
     epoch_stop = {"hit": False}
     if probe == "overfit":
         loader.mode = "repeat"
@@ -316,7 +353,9 @@ def main(argv: list[str] | None = None) -> int:
                                               "steps" if len(rec.steps) >= spec["steps"] else result["status"])
             result["measures"]["roundtrip"] = _roundtrips(log.saves, rec.roots, log.main) if rec.steps else []
         if driver is not None:
-            result["measures"]["branch"] = _branch(spec["mult"], rec.steps, result)
+            result["measures"]["branches"] = _branches(spec["mults"], rec.steps, result, spec.get("mode", "replay"))
+            if spec.get("from_checkpoint"):
+                result["measures"]["from_checkpoint"] = from_ckpt
         if nan is not None:
             result["measures"]["origin"] = nan.origin or _backward_origin(result.get("error"), anomaly_traces,
                                                                           roots, len(rec.steps))

@@ -95,6 +95,8 @@ class Recorder:
         self.watched_steps = 0
         self.compiled = False
         self.on_compile = None  # called once when the script first compiles
+        self.on_root = None  # called with each root module before its first forward
+        self.scalers: list = []  # GradScaler instances that scaled a loss
         self._watch_on = False
         self.loader = loader  # a LoaderTap, when one is installed
         self.steps: list[dict] = []
@@ -119,6 +121,8 @@ class Recorder:
     def _fwd_pre(self, module, args):
         if self._depth == 0 and not any(r is module for r in self.roots):
             self.roots.append(module)
+            if self.on_root is not None:
+                self.on_root(module)
             # global hooks get no kwargs; a hook of the root's own does (from its next call on)
             self._handles.append(module.register_forward_pre_hook(_RootHook(self), with_kwargs=True))
         self._depth += 1
@@ -281,6 +285,8 @@ class Recorder:
 
             def scale(scaler, outputs, *args, _real=real_scale, **kwargs):
                 scaled = _real(scaler, outputs, *args, **kwargs)
+                if not any(s is scaler for s in self.scalers):
+                    self.scalers.append(scaler)
                 if isinstance(outputs, torch.Tensor):
                     self._scaled_id = None  # ids are reused after a tensor is freed: never compare with a stale one
                     self._set_loss(outputs)

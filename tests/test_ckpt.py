@@ -59,3 +59,32 @@ def test_roundtrip_unreadable(tmp_path):
     assert r["ok"] is False and r["error"]
     r = roundtrip(save(tmp_path, {"epoch": 3}), "torch", [m])
     assert r["ok"] and r["matched"] is None
+
+
+def test_roundtrip_root_is_a_submodule(tmp_path):
+    """model.rollout() calls self.net(...) directly: the root goodnight sees is the inner network."""
+    class Outer(torch.nn.Module):
+        def __init__(self, out=4):
+            super().__init__()
+            self.net = Net(out=out)
+            self.scale = torch.nn.Parameter(torch.ones(1))
+
+    outer = Outer()
+    r = roundtrip(save(tmp_path, {"state_dict": outer.state_dict(), "epoch": 1}), "torch", [outer.net])
+    assert r["matched"] == "Net (key 'state_dict', under 'net.')" and not (r["missing"] or r["mismatched"])
+    r = roundtrip(save(tmp_path, {"state_dict": Outer(out=3).state_dict()}), "torch", [outer.net])
+    assert "head.weight: saved (3, 16), model (4, 16)" in r["mismatched"]
+
+
+def test_roundtrip_sibling_submodules_with_the_same_keys(tmp_path):
+    class Two(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.perceive = torch.nn.Linear(8, 16)
+            self.update = torch.nn.Linear(16, 4)
+
+    two = Two()
+    p = save(tmp_path, {"state_dict": two.state_dict()})
+    for sub in (two.perceive, two.update):
+        r = roundtrip(p, "torch", [sub])
+        assert r["matched"] and not (r["missing"] or r["mismatched"]), r

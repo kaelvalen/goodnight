@@ -30,14 +30,18 @@ def name_params(roots: list[torch.nn.Module], params: list[torch.Tensor]) -> dic
     return names
 
 
-def _named_inputs(module, args, kwargs) -> dict[str, torch.Tensor]:
-    """Floating tensor arguments that are data (not requiring grad), by forward parameter name."""
+# A rollout calls the model many times per step; a channel is constant only if it is in all of them.
+ROOT_CALLS_PER_STEP = 16
+
+def _named_inputs(module, args, kwargs, data_only: bool = True) -> dict[str, torch.Tensor]:
+    """Floating tensor arguments by forward parameter name; with data_only, only those not requiring grad."""
     try:
         bound = inspect.signature(module.forward).bind_partial(*args, **kwargs).arguments
     except (TypeError, ValueError):
         bound = {f"arg{i}": a for i, a in enumerate(args)} | dict(kwargs)
     return {k: v for k, v in bound.items()
-            if isinstance(v, torch.Tensor) and v.is_floating_point() and not v.requires_grad and v.dim() >= 1}
+            if isinstance(v, torch.Tensor) and v.is_floating_point() and v.dim() >= 1
+            and not (data_only and v.requires_grad)}
 
 
 def _grad_stats(grads: list[torch.Tensor]) -> list[tuple[float, float]]:
@@ -92,13 +96,22 @@ class Recorder:
 
     def _root_call(self, module, args, kwargs):
         step = len(self.steps)
-        if self._depth != 1 or step == self._captured_step or next(module.parameters(), None) is None:
+        if self._depth != 1 or next(module.parameters(), None) is None:
             return None
-        self._captured_step = step
-        self.last_call = (module, args, kwargs)
-        inputs = _named_inputs(module, args, kwargs)
-        if len(self.samples) < 2:
-            self.samples.append((step, inputs))
+        first = step != self._captured_step
+        if first:
+            self._captured_step, self._calls = step, 0
+        self._calls += 1
+        if self._calls > ROOT_CALLS_PER_STEP:
+            return None
+        if first:
+            inputs = _named_inputs(module, args, kwargs)
+        else:  # later rollout calls carry state that requires grad: read only the inputs the first call had
+            inputs = {k: v.detach() for k, v in _named_inputs(module, args, kwargs, False).items() if k in self.channels}
+        if first:
+            self.last_call = (module, args, kwargs)
+            if len(self.samples) < 2:
+                self.samples.append((step, inputs))
         from .post import channel_minmax
         for name, t in inputs.items():
             mm = None if t.dim() == 3 else channel_minmax(t)  # 3-D: [B, C, L] and [B, T, D] look alike
@@ -108,7 +121,9 @@ class Recorder:
             if acc is None or acc[0].shape != mm[0].shape:
                 self.channels[name] = [mm[0], mm[1], t.shape[0]]
             else:
-                acc[0], acc[1], acc[2] = torch.minimum(acc[0], mm[0]), torch.maximum(acc[1], mm[1]), acc[2] + t.shape[0]
+                # samples count once per step; later calls in a step (a rollout) only widen the ranges
+                acc[0], acc[1] = torch.minimum(acc[0], mm[0]), torch.maximum(acc[1], mm[1])
+                acc[2] += t.shape[0] if first else 0
         return None
 
     def _fwd_post(self, module, args, output):

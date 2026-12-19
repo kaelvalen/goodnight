@@ -135,7 +135,9 @@ def _inputs(m: dict) -> list[Finding]:
     out = []
     for row in inp["constant"]:
         n = row.get("samples", inp["samples"])
-        if n >= T.CONSTANT_MIN_SAMPLES:
+        # constant non-zero channels are often deliberate (an alpha channel, a bias column); a channel that
+        # is always 0 was never filled in
+        if n >= T.CONSTANT_MIN_SAMPLES and row["value"] == 0.0:
             out.append(Finding("WARN", "constant_input",
                                f"Input {row['arg']} channel {row['channel']} never varied in {n} samples (always {row['value']:g})",
                                ("if it varies at deploy time the model has never seen it",)))
@@ -156,6 +158,10 @@ def _leak(m: dict) -> list[Finding]:
 def _train_eval(m: dict) -> list[Finding]:
     te = m.get("train_eval")
     if not te or _skipped(te) or te["rel_diff"] < T.TRAIN_EVAL_REL_DIFF:
+        return []
+    # early in training BatchNorm statistics lag fast-moving weights in healthy models too; the failure
+    # this check is for is BatchNorm fed tiny batches
+    if not te.get("batchnorm") or te.get("batch") is None or te["batch"] > T.TRAIN_EVAL_MAX_BATCH:
         return []
     return [Finding("WARN", "train_eval", "The model gives very different outputs in train() and eval() mode",
                     (f"outputs differ by {te['rel_diff']:.0%} between train() and eval() on the same batch (dropout off)",

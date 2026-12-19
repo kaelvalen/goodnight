@@ -52,6 +52,19 @@ def _load(path: str, kind: str):
     return torch.load(path, map_location="cpu", weights_only=False), True
 
 
+def _prefixes(saved: dict, model: dict) -> list[str]:
+    """"" plus every prefix under which the model's keys appear in the saved dict: the model goodnight
+    sees can be a submodule (model.rollout() calls self.net() directly) of the one that was saved."""
+    out = [""]
+    for mk in list(model)[:8]:
+        for sk in saved:
+            if sk.endswith("." + mk):
+                p = sk[: -len(mk)]
+                if p not in out:
+                    out.append(p)
+    return out
+
+
 def _shape(t) -> str:
     return "(" + ", ".join(map(str, t.shape)) + ")"
 
@@ -68,22 +81,28 @@ def roundtrip(path: str, kind: str, roots: list[torch.nn.Module]) -> dict:
               for r in roots if next(r.parameters(), None) is not None]
     best = None  # (has_problem, overlap, label, report)
     for label, sd in _candidates(obj):
-        saved = {_strip(k): v for k, v in sd.items() if isinstance(v, torch.Tensor)}
+        whole = {_strip(k): v for k, v in sd.items() if isinstance(v, torch.Tensor)}
         for name, model in models:
-            overlap = len(saved.keys() & model.keys()) / max(1, len(model))
-            if overlap < CKPT_MATCH_MIN_OVERLAP:
-                continue
-            report = {
-                "matched": f"{name} ({label})" if label else name,
-                "missing": sorted(model.keys() - saved.keys()),
-                "unexpected": sorted(saved.keys() - model.keys()),
-                "mismatched": [f"{k}: saved {_shape(saved[k])}, model {_shape(model[k])}"
-                               for k in sorted(saved.keys() & model.keys()) if saved[k].shape != model[k].shape],
-            }
-            problem = bool(report["missing"] or report["mismatched"])
-            key = (problem, overlap)
-            if best is None or key > best[0]:
-                best = (key, report)
+            fit = None  # this model's best prefix: largest overlap, then a clean match
+            for prefix in _prefixes(whole, model):
+                saved = {k[len(prefix):]: v for k, v in whole.items() if k.startswith(prefix)}
+                overlap = len(saved.keys() & model.keys()) / max(1, len(model))
+                if overlap < CKPT_MATCH_MIN_OVERLAP:
+                    continue
+                where = ", ".join(x for x in (label, f"under '{prefix}'" if prefix else "") if x)
+                report = {
+                    "matched": f"{name} ({where})" if where else name,
+                    "missing": sorted(model.keys() - saved.keys()),
+                    "unexpected": sorted(saved.keys() - model.keys()),
+                    "mismatched": [f"{k}: saved {_shape(saved[k])}, model {_shape(model[k])}"
+                                   for k in sorted(saved.keys() & model.keys()) if saved[k].shape != model[k].shape],
+                }
+                problem = bool(report["missing"] or report["mismatched"])
+                if fit is None or (overlap, not problem) > (fit[0][1], not fit[0][0]):
+                    fit = ((problem, overlap), report)
+            # across candidates and models a problem wins: a correct "model" entry must not hide a broken "ema"
+            if fit is not None and (best is None or fit[0] > best[0]):
+                best = fit
     if best is not None:
         row.update(best[1])
     return row

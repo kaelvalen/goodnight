@@ -89,7 +89,9 @@ def train_eval(root: torch.nn.Module, args: tuple, kwargs: dict) -> dict:
         return {"skipped": "model output is not finite"}
     if (tr1 - tr2).norm() > 1e-6 * (tr1.norm() + 1e-12):
         return {"skipped": "train mode output is random"}
-    return {"rel_diff": float((tr1 - ev).norm() / (ev.norm() + 1e-12))}
+    batch = next((t.shape[0] for t in [*args, *kwargs.values()] if isinstance(t, torch.Tensor) and t.dim()), None)
+    norms = sum(isinstance(m, torch.nn.modules.batchnorm._BatchNorm) for m in root.modules())
+    return {"rel_diff": float((tr1 - ev).norm() / (ev.norm() + 1e-12)), "batch": batch, "batchnorm": norms}
 
 
 def _nonfinite(sample) -> bool:

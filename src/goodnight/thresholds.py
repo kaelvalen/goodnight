@@ -1,34 +1,55 @@
-"""Every number goodnight judges with, in one place. Each value carries the evidence it was set from;
-values marked provisional are replaced by calibration against the healthy and broken scripts."""
+"""Every number goodnight judges with, in one place, with the evidence it was set from.
+
+Calibrated 2026-12-19 with tools/calibrate.py over tests/scripts/healthy_* (12 scripts),
+tests/scripts/broken_* (13) and tools/calibration_extra/* (9 healthy, written to sit near each
+threshold: SGD with a small LR, two classes, a denoising autoencoder, a constant bias column, a CNN
+with BatchNorm at batch 32, a tiny MLP without workers, heavy dropout, a VAE log-variance clamp,
+ReLU6/Hardtanh). Re-run the tool after changing any check; the healthy maximum must stay below each
+threshold and the broken minimum above it.
+"""
 
 # Initial loss: cross-entropy over C classes at initialization should be about ln C. Only a loss far
-# ABOVE ln C is reported (a lower one means pretrained weights). provisional
+# ABOVE ln C is reported (a lower one means pretrained weights).
+# Evidence (first loss / ln C): healthy max 1.25 (cnn_bn32, excess 0.17); broken_init_logits 8.26
+# (excess 16.7).
 INITIAL_LOSS_RATIO = 1.5
 INITIAL_LOSS_MIN_EXCESS = 1.0
 
-# Loader bottleneck: share of the step interval spent waiting in DataLoader.__next__, after warm-up,
-# with an absolute floor so tiny CPU models with in-memory data are not reported. provisional
+# Loader bottleneck: share of the step interval spent waiting in DataLoader.__next__ after warm-up,
+# and an absolute floor so tiny CPU models with in-memory data are not reported.
+# Evidence (mean wait per step): healthy max 0.0005 s (healthy_masked_attention), tiny_mlp_workers0
+# 0.0001 s; broken_slow_loader 0.166 s at a share well above 0.5.
 LOADER_SHARE = 0.5
 LOADER_MIN_WAIT_S = 0.02
 LOADER_SKIP_FIRST = 5
 
-# Constant input channel: reported only after this many samples went through the model. provisional
+# Constant input channel: only channels that are always exactly 0 (never filled in) are reported;
+# constant non-zero channels are often deliberate (bias_feature_regression's column of ones, RGBA alpha).
+# Evidence: broken_zero_channel 1 zero channel in 1600 samples; no healthy script has a zero channel.
 CONSTANT_MIN_SAMPLES = 256
 
-# Leak: R^2 of a closed-form linear map from one input channel alone to the target. 0.99 is the
-# spec's value. Fewer aligned elements than LEAK_MIN_ELEMENTS are not fitted.
-LEAK_R2 = 0.99
+# Leak: R^2 of a closed-form linear map from one input channel alone to the target. The spec's 0.99
+# sits on the healthy denoising autoencoder (noise 0.1: 0.9899), so it is raised to 0.999.
+# Evidence: healthy max 0.9899 (denoising_ae); broken_leak_channel 1.0000.
+LEAK_R2 = 0.999
 LEAK_MIN_ELEMENTS = 100
 
-# Train vs eval: relative difference of outputs on the same batch, dropout off in both. provisional
-TRAIN_EVAL_REL_DIFF = 0.2  # provisional: broken_bn_tiny_batch 0.40, healthy_bn_dropout 0.028 (2026-12-19)
+# Train vs eval: relative difference of outputs on the same batch, dropout off in both, reported only
+# for BatchNorm models trained on tiny batches. Early in training running statistics lag the weights
+# in healthy models too: cnn_bn32 (batch 32) 0.39 against broken_bn_tiny_batch (batch 2) 0.40, so the
+# difference alone cannot separate them; the batch size does.
+# Evidence: healthy max 0.39 (cnn_bn32, batch 32), healthy_bn_dropout 0.028; broken_bn_tiny_batch 0.40.
+TRAIN_EVAL_REL_DIFF = 0.2
+TRAIN_EVAL_MAX_BATCH = 4
 
 # Data tail: samples read at random indices plus the last 8, within a time cap.
 TAIL_SAMPLES = 64
 TAIL_SECONDS = 30
 
 # Clamp: share of a clamp's input elements outside its bounds (their gradient is zero), over the
-# sampled steps, per call site. provisional
+# sampled steps, per call site.
+# Evidence: healthy max 0.23 (relu6_net's Hardtanh), vae_logvar_clamp 0.00; broken_clamp_grad and
+# broken_clamp_compiled 1.00.
 CLAMP_SATURATION = 0.9
 CLAMP_SAMPLE_STEPS = (1, 10, 30)
 
@@ -41,7 +62,9 @@ SHORT_EPOCH_MAX_STEPS = 40
 CKPT_MATCH_MIN_OVERLAP = 0.5
 
 # Overfit one batch: the first batch repeated; the loss (mean of the last 5) must fall to this share
-# of its start (mean of the first 3). Inconclusive while the LR is still rising (warmup). provisional
+# of its start (mean of the first 3). Inconclusive while the LR is still rising (warmup).
+# Evidence (end / start after 200 steps): healthy max 0.72 (sgd_small_lr), healthy_bn_dropout 0.61;
+# broken_cannot_overfit 0.94, broken_clamp_grad 1.00.
 OVERFIT_STEPS = 200
-OVERFIT_FRACTION = 0.8  # provisional: healthy_bn_dropout 0.61, broken_cannot_overfit 0.94 (2026-12-19)
+OVERFIT_FRACTION = 0.85
 OVERFIT_MIN_STEPS = 20

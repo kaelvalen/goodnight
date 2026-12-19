@@ -58,7 +58,8 @@ class FunctionalDrop(torch.nn.Module):
 def test_train_eval():
     x = torch.randn(16, 4)
     assert train_eval(Drop(), (x,), {})["rel_diff"] < 1e-6
-    assert train_eval(Fresh(), (torch.randn(16, 4) + 5,), {})["rel_diff"] > 0.9
+    te = train_eval(Fresh(), (torch.randn(16, 4) + 5,), {})
+    assert te["rel_diff"] > 0.9 and te["batch"] == 16 and te["batchnorm"] == 1
     assert train_eval(FunctionalDrop(), (x,), {}) == {"skipped": "train mode output is random"}
 
 

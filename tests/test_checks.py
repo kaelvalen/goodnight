@@ -110,8 +110,12 @@ def test_input_checks_judged():
     [f] = analyze_baseline(with_measures(steps, leak=[{"arg": "x", "channel": 2, "r2": 0.9993},
                                                       {"arg": "x", "channel": 0, "r2": 0.2}]))
     assert f.id == "leak" and "input x channel 2 predicts the target alone (R^2 = 0.9993)" in f.evidence
-    [f] = analyze_baseline(with_measures(steps, train_eval={"rel_diff": 1.4}))
+    [f] = analyze_baseline(with_measures(steps, train_eval={"rel_diff": 1.4, "batch": 2, "batchnorm": 1}))
     assert f.id == "train_eval" and "outputs differ by 140% between train() and eval() on the same batch (dropout off)" in f.evidence
+    assert analyze_baseline(with_measures(steps, train_eval={"rel_diff": 1.4, "batch": 32, "batchnorm": 1})) == []
+    assert analyze_baseline(with_measures(steps, train_eval={"rel_diff": 1.4, "batch": 2, "batchnorm": 0})) == []
+    ones = {"samples": 300, "constant": [{"arg": "x", "channel": 8, "value": 1.0}]}  # alpha channel, bias column
+    assert analyze_baseline(with_measures(steps, inputs=ones)) == []
     fs = analyze_baseline(with_measures(steps, tail={"checked": 64, "nonfinite": [98, 97],
                                                      "errors": [{"index": 99, "type": "ValueError", "message": "bad file"}]}))
     assert [(f.level, f.id) for f in fs] == [("FAIL", "tail_error"), ("WARN", "tail_nonfinite")]

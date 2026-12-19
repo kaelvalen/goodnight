@@ -162,6 +162,17 @@ def _train_eval(m: dict) -> list[Finding]:
                      "usually BatchNorm with tiny batches, or running statistics that do not match the data"))]
 
 
+def _clamps(m: dict) -> list[Finding]:
+    rows = m.get("clamps")
+    if not isinstance(rows, list):
+        return []
+    return [Finding("WARN", "clamp_saturates", "A clamp blocks the gradient of most of its input",
+                    (f"{r['sat']:.0%} of elements fall outside {r['bounds']}, so their gradient is zero",
+                     f"measured on {r['elements']} elements over sampled steps; a clamp meant as a safety net "
+                     "should rarely be active during training"), r["where"])
+            for r in rows if r["sat"] >= T.CLAMP_SATURATION]
+
+
 SKIP_LABELS = {"tail": "data tail", "leak": "leak", "train_eval": "train vs eval"}
 
 
@@ -174,8 +185,24 @@ def analyze_baseline(result: dict) -> list[Finding]:
     steps = result.get("steps") or []
     m = result.get("measures") or {}
     findings = (_crash(result) + _nonfinite(steps) + _dead(steps) + _tail(m) + _initial_loss(m) + _loader(m)
-                + _inputs(m) + _leak(m) + _train_eval(m) + _not_checked(m))
+                + _clamps(m) + _inputs(m) + _leak(m) + _train_eval(m) + _not_checked(m))
     findings.sort(key=lambda f: ("FAIL", "WARN", "UNSEEN").index(f.level))
     if not steps and result["status"] in ("done", "finished"):
         findings.append(Finding("UNSEEN", "no_steps", "goodnight saw no optimizer step; nothing was checked"))
     return findings
+
+
+def analyze(result: dict) -> list[Finding]:
+    """Findings of one probe; the session merges them."""
+    probe = result.get("probe", "baseline")
+    if probe == "baseline":
+        return analyze_baseline(result)
+    m = result.get("measures") or {}
+    if probe == "eager":
+        if result["status"] == "crashed" and result.get("error"):
+            e = result["error"]
+            return [Finding("UNSEEN", "eager_failed",
+                            f"The clamp check without torch.compile could not run: {e['type']}: {e['message']}",
+                            (), e.get("where"))]
+        return _clamps(m)
+    return []

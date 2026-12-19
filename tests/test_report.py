@@ -27,9 +27,11 @@ def test_render_text_orders_sections_and_ends_with_verdict():
 
 
 def test_checked_line_before_verdict():
-    r = Report("t.py", [], {}, checked={"steps": 50, "wall_s": 41.2, "startup_s": 12.3})
+    r = Report("t.py", [], {}, checked={"steps": 50, "wall_s": 125.2, "startup_s": 12.3,
+                                        "probes": ["baseline", "short epoch"]})
     lines = render_text(r).rstrip().splitlines()
-    assert lines[-2:] == ["Checked 50 optimizer steps in 41s (startup 12s).", "Safe to sleep."]
+    assert lines[-2:] == ["Checked 50 optimizer steps in 2m05s (startup 12s); probes: baseline, short epoch.",
+                          "Safe to sleep."]
 
 
 def test_write_files(tmp_path):

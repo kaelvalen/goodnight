@@ -56,8 +56,14 @@ def _grad_stats(grads: list[torch.Tensor]) -> list[tuple[float, float]]:
 
 
 class Recorder:
-    def __init__(self, max_steps: int, loader=None):
+    def __init__(self, max_steps: int, loader=None, watch=None, watch_steps=(), watch_compiled=False):
         self.max_steps = max_steps
+        self.watch = watch  # a TorchFunctionMode turned on for the steps in watch_steps
+        self.watch_steps = set(watch_steps)
+        self.watch_compiled = watch_compiled  # False: compiled code makes a Python mode meaningless
+        self.watched_steps = 0
+        self.compiled = False
+        self._watch_on = False
         self.loader = loader  # a LoaderTap, when one is installed
         self.steps: list[dict] = []
         self.param_names: dict[int, str] = {}
@@ -153,8 +159,18 @@ class Recorder:
         if record is not None:
             record["i"] = len(self.steps)
             self.steps.append(record)
+        self._watch_off()
         if len(self.steps) >= self.max_steps:
             raise StopProbe()
+        if self.watch is not None and len(self.steps) in self.watch_steps and (self.watch_compiled or not self.compiled):
+            self.watch.__enter__()  # on for the forward and backward of the next step
+            self._watch_on = True
+            self.watched_steps += 1
+
+    def _watch_off(self):
+        if self._watch_on:
+            self._watch_on = False
+            self.watch.__exit__(None, None, None)
 
     # install / remove
 
@@ -182,6 +198,23 @@ class Recorder:
         torch.autograd.backward = autograd_backward
         self._restore = [(torch.Tensor, "backward", real_tensor_backward),
                          (torch.autograd, "backward", real_autograd_backward)]
+        real_compile = torch.compile
+
+        def compile_(*args, **kwargs):
+            self.compiled = True
+            return real_compile(*args, **kwargs)
+
+        torch.compile = compile_
+        self._restore.append((torch, "compile", real_compile))
+        if hasattr(torch.nn.Module, "compile"):
+            real_module_compile = torch.nn.Module.compile
+
+            def module_compile(module, *args, **kwargs):
+                self.compiled = True
+                return real_module_compile(module, *args, **kwargs)
+
+            torch.nn.Module.compile = module_compile
+            self._restore.append((torch.nn.Module, "compile", real_module_compile))
         scalers = {getattr(torch.amp, "GradScaler", None)}
         if torch.cuda.is_available() or hasattr(torch.cuda, "amp"):
             scalers.add(getattr(torch.cuda.amp, "GradScaler", None))
@@ -203,6 +236,7 @@ class Recorder:
         return self
 
     def __exit__(self, *exc):
+        self._watch_off()
         for h in self._handles:
             h.remove()
         for obj, attr, real in self._restore:

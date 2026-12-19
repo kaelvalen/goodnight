@@ -26,3 +26,8 @@ TRAIN_EVAL_REL_DIFF = 0.2  # provisional: broken_bn_tiny_batch 0.40, healthy_bn_
 # Data tail: samples read at random indices plus the last 8, within a time cap.
 TAIL_SAMPLES = 64
 TAIL_SECONDS = 30
+
+# Clamp: share of a clamp's input elements outside its bounds (their gradient is zero), over the
+# sampled steps, per call site. provisional
+CLAMP_SATURATION = 0.9
+CLAMP_SAMPLE_STEPS = (1, 10, 30)

@@ -161,3 +161,16 @@ def test_task3_findings(script, name, level, fid):
 def test_task3_healthy(script, name):
     proc, rep = run_goodnight(str(script(name)))
     assert proc.returncode == 0 and not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
+
+
+def test_clamp_line(script):
+    proc, rep = run_goodnight(str(script("broken_clamp_grad.py")))
+    [f] = [f for f in rep["findings"] if f["id"] == "clamp_saturates"]
+    assert f["where"].startswith("broken_clamp_grad.py:") and "so their gradient is zero" in f["evidence"][0]
+    assert "outside [0, 1]" in f["evidence"][0]
+
+
+@pytest.mark.parametrize("name", ["healthy_masked_attention.py", "healthy_compile.py"])
+def test_task4_healthy(script, name):
+    proc, rep = run_goodnight(str(script(name)))
+    assert proc.returncode == 0 and not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout

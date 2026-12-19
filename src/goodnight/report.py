@@ -36,6 +36,11 @@ def _count(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
+def _duration(s: float) -> str:
+    s = round(s)
+    return f"{s}s" if s < 60 else f"{s // 60}m{s % 60:02d}s"
+
+
 def _protection_line(p: dict[str, int]) -> str | None:
     parts = [_count(n, one, many) for n, one, many in (
         (p.get("redirected", 0), "write redirected", "writes redirected"),
@@ -64,8 +69,10 @@ def render_text(r: Report) -> str:
         lines += [p, ""]
     if r.checked and r.checked.get("steps"):
         c = r.checked
-        startup = f" (startup {c['startup_s']:.0f}s)" if c.get("startup_s") is not None else ""
-        lines.append(f"Checked {_count(c['steps'], 'optimizer step', 'optimizer steps')} in {c['wall_s']:.0f}s{startup}.")
+        startup = f" (startup {_duration(c['startup_s'])})" if c.get("startup_s") is not None else ""
+        probes = f"; probes: {', '.join(c['probes'])}" if c.get("probes") else ""
+        lines.append(f"Checked {_count(c['steps'], 'optimizer step', 'optimizer steps')} in {_duration(c['wall_s'])}"
+                     f"{startup}{probes}.")
     lines.append(verdict(r))
     return "\n".join(lines) + "\n"
 

@@ -14,6 +14,7 @@ from . import post
 from . import thresholds as T
 from .instruments import Recorder, StopProbe
 from .taps import LoaderTap, LossTap
+from .watch import ClampWatch, user_path
 from .sandbox import Policy, SideEffectLog, default_exempt, install
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,12 +23,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def _where(exc: BaseException, roots: list[str]) -> str | None:
     """Last traceback frame in the user's own code, as `relpath:line`."""
     for frame in reversed(traceback.extract_tb(exc.__traceback__)):
-        f = os.path.abspath(frame.filename)
-        if "site-packages" in f or f.startswith(HERE):
-            continue
-        for root in roots:
-            if f.startswith(root + os.sep):
-                return f"{os.path.relpath(f, root)}:{frame.lineno}"
+        rel = user_path(frame.filename, roots)
+        if rel is not None:
+            return f"{rel}:{frame.lineno}"
     return None
 
 
@@ -130,8 +128,10 @@ def main(argv: list[str] | None = None) -> int:
     roots = [os.path.dirname(script)] if script else []
     roots.append(os.path.abspath(target["cwd"]))
     log = SideEffectLog()
+    probe = spec["probe"]
     loader = LoaderTap()
-    rec = Recorder(spec["steps"], loader)
+    clamps = ClampWatch(roots)
+    rec = Recorder(spec["steps"], loader, clamps, T.CLAMP_SAMPLE_STEPS, watch_compiled=probe == "eager")
     losses = LossTap(lambda: len(rec.steps))
     result: dict = {"probe": spec["probe"], "status": "crashed", "startup_s": None, "wall_s": 0.0,
                     "steps": [], "error": None, "side_effects": None, "measures": {}}
@@ -180,7 +180,13 @@ def main(argv: list[str] | None = None) -> int:
             result["startup_s"] = (rec.t0 - t_start) + rec.steps[0]["t"]
         result["side_effects"] = log.to_dict()
         result["measures"] = _measures(rec, loader, losses)
-        if result["status"] in ("done", "finished") and not stopping["timeout"]:
+        result["measures"]["compiled"] = rec.compiled
+        result["measures"]["clamp_steps"] = rec.watched_steps
+        result["measures"]["clamps"] = ({"skipped": "compiled"} if rec.compiled and probe != "eager" else
+                                        [{"where": w, "op": s["op"], "bounds": s["bounds"], "elements": s["elements"],
+                                          "sat": s["saturated"] / s["elements"]}
+                                         for w, s in clamps.sites.items() if s["elements"]])
+        if probe == "baseline" and result["status"] in ("done", "finished") and not stopping["timeout"]:
             result["measures"] |= _post(rec, loader, losses)
         with real_open(spec["result"], "w") as f:
             json.dump(result, f)

@@ -45,7 +45,7 @@ def test_loader_tap_times_waits(tap):
 def test_loader_tap_cut_and_repeat(tap):
     loader = DataLoader(TensorDataset(torch.randn(40, 2)), batch_size=4, shuffle=True)
     tap.mode, tap.cut_batches = "cut", 2
-    assert len(loader) == 2 and len(list(loader)) == 2
+    assert len(loader) == 10 and len(list(loader)) == 2  # the length stays real
     tap.mode = "repeat"
     batches = list(loader)
     assert len(loader) == 10 and len(batches) == 10
@@ -106,3 +106,29 @@ def test_loader_rebuilt_every_epoch_is_one_training_loader(tap):
     assert tap.epochs == 3 and seen == [2, 3]
     list(DataLoader(TensorDataset(x), batch_size=8))  # a validation loader: not the training one
     assert tap.epochs == 3
+
+
+def test_cut_keeps_the_real_length_and_counts_cut_ends(tap):
+    x = torch.randn(64, 2)
+    loader = DataLoader(TensorDataset(x), batch_size=4)
+    tap.mode, tap.cut_batches = "cut", 3
+    assert len(loader) == 16  # `len(loader) // 10` must not become 0
+    for _ in loader:
+        tap.mark_training_loader()
+    assert tap.cut_ends == 1
+
+
+def test_repeat_hands_out_a_fresh_container(tap):
+    x = torch.randn(32, 2)
+
+    class Dicts(torch.utils.data.Dataset):
+        def __len__(self):
+            return 32
+
+        def __getitem__(self, i):
+            return {"x": x[i], "labels": torch.tensor(i % 2)}
+
+    tap.mode = "repeat"
+    for batch in DataLoader(Dicts(), batch_size=4):
+        tap.mark_training_loader()
+        batch.pop("labels")  # HF style

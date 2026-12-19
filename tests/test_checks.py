@@ -107,9 +107,16 @@ def test_input_checks_judged():
     [f] = analyze_baseline(with_measures(steps, inputs=const))
     assert (f.level, f.id) == ("WARN", "constant_input") and "x channel 1" in f.title and "always 0" in f.title
     assert analyze_baseline(with_measures(steps, inputs=const | {"samples": 100})) == []
-    [f] = analyze_baseline(with_measures(steps, leak=[{"arg": "x", "channel": 2, "r2": 0.9993},
+    [f] = analyze_baseline(with_measures(steps, leak=[{"arg": "x", "channel": 2, "r2": 0.99999999},
+                                                      {"arg": "x", "channel": 3, "r2": 0.99999999},
                                                       {"arg": "x", "channel": 0, "r2": 0.2}]))
-    assert f.id == "leak" and "input x channel 2 predicts the target alone (R^2 = 0.9993)" in f.evidence
+    assert f.id == "leak" and f.title == "Input x channels 2, 3 copy the target"
+    assert "a linear map from channel 2 alone fits the target (R^2 = 1.000000)" in f.evidence
+    # a persistence forecaster: the last lag predicts the next value very well, but not exactly
+    assert analyze_baseline(with_measures(steps, leak=[{"arg": "x", "channel": 29, "r2": 0.9998}])) == []
+    many = {"samples": 300, "constant": [{"arg": "x", "channel": c, "value": 0.0} for c in range(40)]}
+    [f] = analyze_baseline(with_measures(steps, inputs=many))
+    assert f.title == "Input x: 40 channels never varied in 300 samples (always 0): 0, 1, 2, 3, 4, 5, 6, 7, ..."
     [f] = analyze_baseline(with_measures(steps, train_eval={"rel_diff": 1.4, "batch": 2, "batchnorm": 1}))
     assert f.id == "train_eval" and "outputs differ by 140% between train() and eval() on the same batch (dropout off)" in f.evidence
     assert analyze_baseline(with_measures(steps, train_eval={"rel_diff": 1.4, "batch": 32, "batchnorm": 1})) == []
@@ -144,3 +151,19 @@ def test_overfit_judgement():
     assert (f.level, f.id) == ("UNSEEN", "overfit_not_applicable")
     [f] = analyze(overfit([2.3] * 10))
     assert (f.level, f.id) == ("UNSEEN", "overfit_short")
+
+
+def test_short_epoch_crash_is_the_users_only_after_an_epoch_ended():
+    from goodnight.checks import analyze
+
+    def crashed(etype, cut_ends):
+        return {"probe": "short_epoch", "status": "crashed", "steps": [step(i, 1.0) for i in range(3)],
+                "error": {"type": etype, "message": "boom", "where": "train.py:9", "traceback": ""},
+                "measures": {"epochs": 1, "ended_by": "crashed", "roundtrip": [], "cut_ends": cut_ends}}
+
+    [f] = [f for f in analyze(crashed("KeyError", 1)) if f.id == "crash"]
+    assert f.level == "FAIL"
+    for etype, ends in (("KeyError", 0), ("StopIteration", 1)):
+        fs = analyze(crashed(etype, ends))
+        assert [(f.level, f.id) for f in fs] == [("UNSEEN", "short_epoch_inconclusive")], fs
+        assert fs[0].title.startswith(f"The script crashed after goodnight shortened its epochs: {etype}: boom")

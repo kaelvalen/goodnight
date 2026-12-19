@@ -82,8 +82,8 @@ def roundtrip(path: str, kind: str, roots: list[torch.nn.Module]) -> dict:
     best = None  # (has_problem, overlap, label, report)
     for label, sd in _candidates(obj):
         whole = {_strip(k): v for k, v in sd.items() if isinstance(v, torch.Tensor)}
+        fit = None  # the model (and prefix) this saved dict belongs to: a clean match first, then the largest overlap
         for name, model in models:
-            fit = None  # this model's best prefix: largest overlap, then a clean match
             for prefix in _prefixes(whole, model):
                 saved = {k[len(prefix):]: v for k, v in whole.items() if k.startswith(prefix)}
                 overlap = len(saved.keys() & model.keys()) / max(1, len(model))
@@ -98,11 +98,11 @@ def roundtrip(path: str, kind: str, roots: list[torch.nn.Module]) -> dict:
                                    for k in sorted(saved.keys() & model.keys()) if saved[k].shape != model[k].shape],
                 }
                 problem = bool(report["missing"] or report["mismatched"])
-                if fit is None or (overlap, not problem) > (fit[0][1], not fit[0][0]):
+                if fit is None or (not problem, overlap) > (not fit[0][0], fit[0][1]):
                     fit = ((problem, overlap), report)
-            # across candidates and models a problem wins: a correct "model" entry must not hide a broken "ema"
-            if fit is not None and (best is None or fit[0] > best[0]):
-                best = fit
+        # across saved dicts a problem wins: a correct "model" entry must not hide a broken "ema"
+        if fit is not None and (best is None or fit[0] > best[0]):
+            best = fit
     if best is not None:
         row.update(best[1])
     return row

@@ -53,3 +53,17 @@ def test_channels_cover_every_root_call_of_a_step():
             opt.zero_grad()
         lo, hi, n = rec.channels["input"]
     assert bool((hi > lo).all()) and n == 4  # the root hook exists from its second call on: step 0 is not seen
+
+
+def test_model_can_be_copied_and_pickled_after_a_forward():
+    import copy
+    import io
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    opt = torch.optim.SGD(model.parameters(), lr=0.1)
+    with Recorder(max_steps=100):
+        for _ in range(2):
+            model(torch.randn(2, 4)).sum().backward()
+            opt.step()
+        ema = copy.deepcopy(model)  # EMA, AveragedModel, best-model copies
+        torch.save(model, io.BytesIO())  # whole-model saves
+    assert ema(torch.randn(2, 4)).shape == (2, 4)

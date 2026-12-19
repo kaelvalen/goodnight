@@ -88,3 +88,22 @@ def test_roundtrip_sibling_submodules_with_the_same_keys(tmp_path):
     for sub in (two.perceive, two.update):
         r = roundtrip(p, "torch", [sub])
         assert r["matched"] and not (r["missing"] or r["mismatched"]), r
+
+
+def test_roundtrip_picks_the_model_that_fits(tmp_path):
+    g = torch.nn.Sequential(torch.nn.Linear(16, 64), torch.nn.ReLU(), torch.nn.Linear(64, 8))
+    d = torch.nn.Sequential(torch.nn.Linear(32, 64), torch.nn.ReLU(), torch.nn.Linear(64, 1))
+    r = roundtrip(save(tmp_path, g.state_dict()), "torch", [g, d])
+    assert not (r["missing"] or r["mismatched"]), r
+    r = roundtrip(save(tmp_path, g.state_dict()), "torch", [d, g])
+    assert not (r["missing"] or r["mismatched"]), r
+
+
+def test_roundtrips_follow_moves_and_skip_removed_files(tmp_path):
+    from goodnight.runner import _roundtrips
+    m = Net()
+    p = save(tmp_path, m.state_dict(), "last.pt")
+    gone = str(tmp_path / "rotated.pt")
+    rows = _roundtrips([{"real": "/w/rotated.pt", "target": gone, "kind": "torch"},
+                        {"real": "/w/last.pt", "target": p, "kind": "torch"}], [m])
+    assert [(r["path"], r["ok"]) for r in rows] == [("/w/last.pt", True)]

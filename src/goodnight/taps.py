@@ -12,6 +12,7 @@ class _TappedIter:
     def __init__(self, tap: "LoaderTap", loader, real, length: int | None):
         self.tap, self.loader, self.real, self.length = tap, loader, real, length
         self.key = loader_key(loader)
+        self.ended = False
         self.count = 0
         self.first = None
 
@@ -30,6 +31,9 @@ class _TappedIter:
         try:
             mode = tap.mode
             if mode == "cut" and self.count >= tap.cut_batches:
+                if self.key == tap.train_loader_id and not self.ended:
+                    tap.cut_ends += 1  # an epoch ended here: code that runs after it is the epoch-end code
+                self.ended = True
                 raise StopIteration
             if mode == "repeat":
                 if self.length is not None and self.count >= self.length:
@@ -44,6 +48,8 @@ class _TappedIter:
                 batch = next(self.real)
             self.count += 1
             tap.last_loader_id, tap.last_batch = self.key, batch
+            if mode == "repeat":  # a fresh container: `batch.pop("labels")` (HF) must not empty the cached batch
+                return dict(batch) if isinstance(batch, dict) else list(batch) if isinstance(batch, list) else batch
             return batch
         finally:
             self.tap.current_wait += time.perf_counter() - t0
@@ -66,6 +72,7 @@ class LoaderTap:
         self.cut_batches = 3
         self.train_loader_id: tuple | None = None  # loader_key of the training loader
         self.last_loader_id: tuple | None = None
+        self.cut_ends = 0  # training-loader epochs ended by the cut
         self.train_batch = None  # the batch that fed the first optimizer step
         self.last_batch = None
         self.iters: dict[tuple, int] = {}
@@ -109,12 +116,9 @@ class LoaderTap:
                 n = min(n, tap.cut_batches)
             return _TappedIter(tap, loader, real_iter(loader), n)
 
-        def gn_len(loader):
-            n = real_len(loader)
-            return min(n, tap.cut_batches) if tap.mode == "cut" else n
-
-        DataLoader.__iter__, DataLoader.__len__ = gn_iter, gn_len
-        self._restore = [("__iter__", real_iter), ("__len__", real_len)]
+        # the length stays real when epochs are cut: `len(loader) // 10` and warmup sizes must not change
+        DataLoader.__iter__ = gn_iter
+        self._restore = [("__iter__", real_iter)]
 
     def remove(self) -> None:
         for name, real in self._restore:
@@ -166,7 +170,8 @@ class LossTap:
 
             def wrapped(*args, _real=real, _name=name, **kwargs):
                 out = _real(*args, **kwargs)
-                self._record(_name, args, kwargs, out)
+                if not torch.compiler.is_compiling():  # reading a value breaks a fullgraph=True trace
+                    self._record(_name, args, kwargs, out)
                 return out
 
             wrapped.__name__, wrapped.__doc__, wrapped.__wrapped__ = name, real.__doc__, real

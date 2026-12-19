@@ -74,12 +74,17 @@ def _flat(out) -> torch.Tensor | None:
     return torch.cat([p.to(parts[0].device) for p in parts]) if parts else None
 
 
-def train_eval(root: torch.nn.Module, args: tuple, kwargs: dict) -> dict:
+def train_eval(root: torch.nn.Module, args: tuple, kwargs: dict, modes: list[bool] | None = None) -> dict:
+    """modes: each module's training flag during training; BatchNorm the user froze with .eval() stays frozen."""
     dropouts = [m for m in root.modules() if isinstance(m, torch.nn.modules.dropout._DropoutNd)]
     with torch.no_grad():
         root.eval()
         ev = _flat(root(*args, **kwargs))
-        root.train()
+        if modes is None:
+            root.train()
+        else:
+            for m, t in zip(root.modules(), modes):
+                m.training = t
         for m in dropouts:
             m.eval()
         tr1, tr2 = _flat(root(*args, **kwargs)), _flat(root(*args, **kwargs))

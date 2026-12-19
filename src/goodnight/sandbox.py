@@ -8,6 +8,7 @@ import builtins
 import getpass
 import io
 import os
+import sys
 import shutil
 import stat
 import tempfile
@@ -36,6 +37,8 @@ class SideEffectLog:
     watched: dict[str, dict[str, list[int]]] = field(default_factory=dict)
     created_dirs: list[str] = field(default_factory=list)
     saves: list[dict] = field(default_factory=list)  # checkpoints: real path, where it went, writer
+    # the script's __main__ module at save time, so a pickled class defined in the script loads back later
+    main: object = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict:
         return {"redirected": self.redirected, "skipped": self.skipped, "blocked": self.blocked,
@@ -247,7 +250,11 @@ def install(policy: Policy, log: SideEffectLog) -> None:
             else:
                 src_real = src
             dst_real = write_target(dst, copy_existing=False) or dst
-            return real(src_real, dst_real, *args, **kwargs)
+            out = real(src_real, dst_real, *args, **kwargs)
+            for save in log.saves:  # atomic saves: torch.save(sd, "last.pt.tmp"); os.replace(..., "last.pt")
+                if save["target"] == key(src_real):
+                    save["real"], save["target"] = key(dst), key(dst_real)
+            return out
         return move
 
     # shortcut: os.path.exists and friends do not see redirected files; fine until a script branches on its own checkpoint existing (plan 2 short-epoch tests will show it)
@@ -291,6 +298,7 @@ def _patch_writers(write_target, log: SideEffectLog) -> None:
             real = os.path.abspath(os.fsdecode(f))
             f = write_target(f, copy_existing=False) or f
             log.saves.append({"real": real, "target": os.path.abspath(os.fsdecode(f)), "kind": "torch"})
+            log.main = sys.modules.get("__main__")
         return real_save(obj, f, *args, **kwargs)
 
     torch.save = torch.serialization.save = gn_save

@@ -33,6 +33,31 @@ def name_params(roots: list[torch.nn.Module], params: list[torch.Tensor]) -> dic
 # A rollout calls the model many times per step; a channel is constant only if it is in all of them.
 ROOT_CALLS_PER_STEP = 16
 
+def _no_hook(module, args, kwargs):
+    return None
+
+
+class _RootHook:
+    """The hook goodnight puts on a root module. The model is the user's: a deepcopy (EMA, best model)
+    or a whole-model torch.save must not drag the recorder along, so a copy carries a no-op instead."""
+
+    def __init__(self, rec):
+        self.rec = rec
+
+    def __call__(self, module, args, kwargs):
+        return self.rec._root_call(module, args, kwargs)
+
+    def __reduce__(self):
+        return _unpickle_no_hook, ()
+
+    def __deepcopy__(self, memo):
+        return _no_hook
+
+
+def _unpickle_no_hook():
+    return _no_hook
+
+
 def _named_inputs(module, args, kwargs, data_only: bool = True) -> dict[str, torch.Tensor]:
     """Floating tensor arguments by forward parameter name; with data_only, only those not requiring grad."""
     try:
@@ -81,7 +106,7 @@ class Recorder:
         self._restore: list = []
         # model inputs, from each root's first call in a step
         self.samples: list[tuple[int, dict[str, torch.Tensor]]] = []  # (step, inputs) of the first 2 steps
-        self.last_call: tuple | None = None  # (root, args, kwargs) of the latest step
+        self.last_call: tuple | None = None  # (root, args, kwargs, training flag of each module) of the latest step
         self.channels: dict[str, list] = {}  # input name -> [min per channel, max per channel, samples]
         self._captured_step = -1
 
@@ -91,7 +116,7 @@ class Recorder:
         if self._depth == 0 and not any(r is module for r in self.roots):
             self.roots.append(module)
             # global hooks get no kwargs; a hook of the root's own does (from its next call on)
-            self._handles.append(module.register_forward_pre_hook(self._root_call, with_kwargs=True))
+            self._handles.append(module.register_forward_pre_hook(_RootHook(self), with_kwargs=True))
         self._depth += 1
 
     def _root_call(self, module, args, kwargs):
@@ -109,12 +134,14 @@ class Recorder:
         else:  # later rollout calls carry state that requires grad: read only the inputs the first call had
             inputs = {k: v.detach() for k, v in _named_inputs(module, args, kwargs, False).items() if k in self.channels}
         if first:
-            self.last_call = (module, args, kwargs)
+            self.last_call = (module, args, kwargs, [m.training for m in module.modules()])
             if len(self.samples) < 2:
                 self.samples.append((step, inputs))
         from .post import channel_minmax
         for name, t in inputs.items():
-            mm = None if t.dim() == 3 else channel_minmax(t)  # 3-D: [B, C, L] and [B, T, D] look alike
+            # only images and volumes ([B, C, H, W, ...]): 3-D [B, C, L] and [B, T, D] look alike, and 2-D
+            # features (flattened MNIST borders, one-hot, bag of words) are often 0 for a whole short probe
+            mm = channel_minmax(t) if t.dim() >= 4 else None
             if mm is None:
                 continue
             acc = self.channels.get(name)

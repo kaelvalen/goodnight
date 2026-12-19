@@ -90,3 +90,16 @@ def test_train_eval_skips_nonfinite_output():
     with torch.no_grad():
         m.weight.fill_(float("nan"))
     assert train_eval(m, (torch.randn(2, 4),), {}) == {"skipped": "model output is not finite"}
+
+
+def test_train_eval_keeps_the_modes_the_user_set():
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.BatchNorm1d(8), torch.nn.Linear(8, 2))
+    model.train()
+    for _ in range(3):
+        model(torch.randn(16, 4) + 3)
+    model[1].eval()  # frozen on purpose for tiny batches
+    modes = [m.training for m in model.modules()]
+    model.eval()  # the script ended in eval mode
+    te = train_eval(model, (torch.randn(2, 4),), {}, modes)
+    assert te["rel_diff"] < 1e-6, te

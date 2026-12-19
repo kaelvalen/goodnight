@@ -28,10 +28,11 @@ LOADER_SKIP_FIRST = 5
 # Evidence: broken_zero_channel 1 zero channel in 1600 samples; no healthy script has a zero channel.
 CONSTANT_MIN_SAMPLES = 256
 
-# Leak: R^2 of a closed-form linear map from one input channel alone to the target. The spec's 0.99
-# sits on the healthy denoising autoencoder (noise 0.1: 0.9899), so it is raised to 0.999.
-# Evidence: healthy max 0.9899 (denoising_ae); broken_leak_channel 1.0000.
-LEAK_R2 = 0.999
+# Leak: R^2 of a closed-form linear map from one input channel alone to the target: only an exact
+# (affine) copy of the target is reported. Near-copies are healthy: a denoising autoencoder (0.9899),
+# a persistence forecaster whose last lag predicts the next value (0.9991..0.9998).
+# Evidence: healthy max 0.9998 (healthy_r_forecast); broken_leak_channel 1 - 1e-12 or closer.
+LEAK_R2 = 1 - 1e-6
 LEAK_MIN_ELEMENTS = 100
 
 # Train vs eval: relative difference of outputs on the same batch, dropout off in both, reported only

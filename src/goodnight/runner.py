@@ -64,15 +64,22 @@ def _measures(rec: Recorder, loader: LoaderTap, losses: LossTap) -> dict:
     return m
 
 
-def _roundtrips(saves: list[dict], roots) -> list[dict]:
+def _roundtrips(saves: list[dict], roots, main=None) -> list[dict]:
     last: dict[str, dict] = {}
     for s in saves:
         last.pop(s["real"], None)
         last[s["real"]] = s  # latest write of each path, in order
     rows = []
-    for s in list(last.values())[-3:]:
+    # a checkpoint the script removed since (keep-last-N rotation) is not there to load
+    for s in [s for s in last.values() if os.path.exists(s["target"])][-3:]:
         try:
-            row = ckpt.roundtrip(s["target"], s["kind"], roots)
+            saved_main = sys.modules.get("__main__")
+            if main is not None:
+                sys.modules["__main__"] = main
+            try:
+                row = ckpt.roundtrip(s["target"], s["kind"], roots)
+            finally:
+                sys.modules["__main__"] = saved_main
         except BaseException as e:  # noqa: BLE001  goodnight's own failure is never a finding
             row = {"path": s["target"], "ok": True, "error": None, "full_unpickle": False, "matched": None,
                    "missing": [], "unexpected": [], "mismatched": [], "skipped": f"goodnight error: {e}"}
@@ -259,9 +266,10 @@ def main(argv: list[str] | None = None) -> int:
                                                  "steps": len(losses)}
         if probe == "short_epoch":
             result["measures"]["epochs"] = loader.epochs - 1 if epoch_stop["hit"] else loader.epochs
+            result["measures"]["cut_ends"] = loader.cut_ends
             result["measures"]["ended_by"] = ("epoch" if epoch_stop["hit"] else
                                               "steps" if len(rec.steps) >= spec["steps"] else result["status"])
-            result["measures"]["roundtrip"] = _roundtrips(log.saves, rec.roots) if rec.steps else []
+            result["measures"]["roundtrip"] = _roundtrips(log.saves, rec.roots, log.main) if rec.steps else []
         if nan is not None:
             result["measures"]["origin"] = nan.origin or _backward_origin(result.get("error"), anomaly_traces,
                                                                           roots, len(rec.steps))

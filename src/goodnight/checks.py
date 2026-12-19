@@ -132,15 +132,22 @@ def _inputs(m: dict) -> list[Finding]:
     inp = m.get("inputs")
     if not inp:
         return []
-    out = []
+    by_arg: dict[str, list] = {}
     for row in inp["constant"]:
         n = row.get("samples", inp["samples"])
         # constant non-zero channels are often deliberate (an alpha channel, a bias column); a channel that
         # is always 0 was never filled in
         if n >= T.CONSTANT_MIN_SAMPLES and row["value"] == 0.0:
-            out.append(Finding("WARN", "constant_input",
-                               f"Input {row['arg']} channel {row['channel']} never varied in {n} samples (always {row['value']:g})",
-                               ("if it varies at deploy time the model has never seen it",)))
+            by_arg.setdefault(row["arg"], []).append((row["channel"], n))
+    out = []
+    for arg, rows in by_arg.items():
+        n = min(r[1] for r in rows)
+        if len(rows) == 1:
+            title = f"Input {arg} channel {rows[0][0]} never varied in {n} samples (always 0)"
+        else:
+            chans = ", ".join(str(r[0]) for r in rows[:8]) + (", ..." if len(rows) > 8 else "")
+            title = f"Input {arg}: {len(rows)} channels never varied in {n} samples (always 0): {chans}"
+        out.append(Finding("WARN", "constant_input", title, ("if they vary at deploy time the model has never seen them",)))
     return out
 
 
@@ -148,11 +155,20 @@ def _leak(m: dict) -> list[Finding]:
     rows = m.get("leak")
     if not isinstance(rows, list):
         return []
-    return [Finding("WARN", "leak", f"Input {r['arg']} channel {r['channel']} predicts the target on its own",
-                    (f"input {r['arg']} channel {r['channel']} predicts the target alone (R^2 = {r['r2']:.4f})",
-                     "a linear map from this one channel fits the target: if the target leaked into the input, "
-                     "the model learns to copy it"))
-            for r in rows if r["r2"] >= T.LEAK_R2]
+    by_arg: dict[str, list] = {}
+    for r in rows:
+        if r["r2"] >= T.LEAK_R2:
+            by_arg.setdefault(r["arg"], []).append(r)
+    out = []
+    for arg, rs in by_arg.items():
+        chans = ", ".join(str(r["channel"]) for r in rs[:8]) + (", ..." if len(rs) > 8 else "")
+        title = (f"Input {arg} channel {chans} copies the target" if len(rs) == 1
+                 else f"Input {arg} channels {chans} copy the target")
+        out.append(Finding("WARN", "leak", title,
+                           tuple(f"a linear map from channel {r['channel']} alone fits the target (R^2 = {r['r2']:.6f})"
+                                 for r in rs[:3])
+                           + ("if the target leaked into the input, the model learns to copy it",)))
+    return out
 
 
 def _train_eval(m: dict) -> list[Finding]:
@@ -220,8 +236,16 @@ def analyze(result: dict) -> list[Finding]:
 
 def _short_epoch(result: dict, m: dict) -> list[Finding]:
     out = []
+    e = result.get("error") or {}
     for f in _crash(result):
         if f.id == "crash":
+            # only a crash after a cut epoch really ended is epoch-end code failing; before that, or a
+            # StopIteration from the cut iterator (one `iter()` drawn with next()), may be goodnight's doing
+            if not m.get("cut_ends") or e.get("type") == "StopIteration":
+                f = Finding("UNSEEN", "short_epoch_inconclusive",
+                            f"The script crashed after goodnight shortened its epochs: {e['type']}: {e['message']}",
+                            ("it may depend on the epoch length, so epoch-end code was not tested",), f.where)
+                return [f]
             f = Finding("FAIL", "crash", "The script crashed at the end of an epoch: " + f.title.split(": ", 1)[1],
                         f.evidence + ("goodnight cut every epoch to a few batches so this code ran in the first minute",),
                         f.where)

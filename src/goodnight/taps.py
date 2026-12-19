@@ -77,6 +77,7 @@ class LoaderTap:
         self.last_batch = None
         self.iters: dict[tuple, int] = {}
         self.datasets: dict[tuple, object] = {}
+        self.lengths: dict[tuple, int | None] = {}  # real len() of each loader
         self.wait_s: list[float] = []
         self.current_wait = 0.0
         self.on_new_epoch: Callable[[int], None] | None = None
@@ -109,6 +110,7 @@ class LoaderTap:
             key = loader_key(loader)
             tap.iters[key] = tap.iters.get(key, 0) + 1
             tap.datasets[key] = loader.dataset
+            tap.lengths[key] = real_length(loader)
             if key == tap.train_loader_id and tap.on_new_epoch is not None:
                 tap.on_new_epoch(tap.iters[key])
             n = real_length(loader)

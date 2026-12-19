@@ -69,3 +69,6 @@ CKPT_MATCH_MIN_OVERLAP = 0.5
 OVERFIT_STEPS = 200
 OVERFIT_FRACTION = 0.85
 OVERFIT_MIN_STEPS = 20
+
+# Schedule: a scheduler whose length is unknown is stepped this many times to find its peak.
+SCHED_HORIZON = 200_000

@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 
 import pytest
 from conftest import run_goodnight
@@ -218,3 +220,12 @@ def test_overfit_healthy(script, name, unseen):
     assert not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
     if unseen:
         assert unseen in [f["id"] for f in rep["findings"] if f["level"] == "UNSEEN"], proc.stdout
+
+
+def test_cli_steps():
+    from goodnight.cli import _parse
+    target, _, _ = _parse(["--steps", "20000", "train.py", "--lr", "3"])
+    assert target.steps == 20000 and target.args == ["--lr", "3"]
+    for bad in (["--steps"], ["--steps", "lots", "train.py"]):
+        proc = subprocess.run([sys.executable, "-m", "goodnight.cli", *bad], capture_output=True, text=True)
+        assert proc.returncode == 2 and "--steps needs a whole number, like 20000" in proc.stderr

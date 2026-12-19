@@ -15,6 +15,7 @@ from pathlib import Path
 from . import ckpt, post
 from . import thresholds as T
 from .instruments import Recorder, StopProbe
+from .schedule import SchedulerTap, describe
 from .taps import LoaderTap, LossTap
 from .watch import ClampWatch, NanWatch, user_path
 from .sandbox import Policy, SideEffectLog, default_exempt, install
@@ -209,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
 
         loader.on_new_epoch = new_epoch
     losses = LossTap(lambda: len(rec.steps))
+    scheds = SchedulerTap()
     result: dict = {"probe": spec["probe"], "status": "crashed", "startup_s": None, "wall_s": 0.0,
                     "steps": [], "error": None, "side_effects": None, "measures": {}}
     stopping = {"timeout": False}
@@ -223,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         install(Policy(Path(spec["tmpdir"]), spec["session_start_ns"], default_exempt()), log)
         loader.install()
         losses.install()
+        scheds.install()
         with rec:
             if script:
                 sys.argv = [script, *target["args"]]
@@ -257,6 +260,13 @@ def main(argv: list[str] | None = None) -> int:
         result["side_effects"] = log.to_dict()
         result["measures"] = _measures(rec, loader, losses)
         result["measures"]["compiled"] = rec.compiled
+        if probe == "baseline":
+            try:
+                result["measures"]["schedule"] = describe(scheds, len(rec.steps),
+                                                          loader.lengths.get(loader.train_loader_id),
+                                                          spec.get("total_steps"))
+            except Exception as e:  # noqa: BLE001  goodnight's own failure is never a finding
+                result["measures"]["schedule"] = {"skipped": f"goodnight error: {e}"}
         if probe == "overfit":
             lrs = [s["lr"] for s in rec.steps if s["lr"] is not None]
             result["measures"]["lr_rising"] = any(lr > lrs[0] * (1 + 1e-9) for lr in lrs[1:])

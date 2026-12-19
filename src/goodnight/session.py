@@ -26,6 +26,7 @@ class Target:
     module: str | None
     args: list[str]
     cwd: Path
+    steps: int | None = None  # --steps: the full run's optimizer steps
 
     def label(self) -> str:
         return str(self.script) if self.script else f"-m {self.module}"
@@ -92,7 +93,7 @@ def _spec(target: Target, probe: str, steps: int, tmpdir: Path, env: dict | None
     return {"target": {"script": str(target.script) if target.script else None, "module": target.module,
                        "args": list(target.args), "cwd": str(target.cwd)},
             "probe": probe, "steps": steps, "tmpdir": str(d), "session_start_ns": time.time_ns(),
-            "result": str(d / "result.json"), "env": env or {}}
+            "result": str(d / "result.json"), "env": env or {}, "total_steps": target.steps}
 
 
 def _with_origin(f: Finding, m: dict) -> Finding:

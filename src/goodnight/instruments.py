@@ -107,6 +107,7 @@ class Recorder:
             "lr": float(lr) if lr is not None else None,
         }
         self._loss = None
+        self._scaled_id = None
 
     def _step_post(self, optimizer, args, kwargs):
         record = self._pending.pop(id(optimizer), None)
@@ -153,6 +154,7 @@ class Recorder:
             def scale(scaler, outputs, *args, _real=real_scale, **kwargs):
                 scaled = _real(scaler, outputs, *args, **kwargs)
                 if isinstance(outputs, torch.Tensor):
+                    self._scaled_id = None  # ids are reused after a tensor is freed: never compare with a stale one
                     self._set_loss(outputs)
                     self._scaled_id = id(scaled)
                 return scaled

@@ -1,5 +1,7 @@
 """One goodnight run: snapshot the user's files, run the probes, check nothing changed, build the report."""
 
+import dataclasses
+import math
 import os
 import shutil
 import tempfile
@@ -58,8 +60,16 @@ class Probe:
 
 EAGER = {"TORCHDYNAMO_DISABLE": "1"}
 
+def _first_bad(b: dict) -> int | None:
+    for s in b.get("steps") or []:
+        if s["nonfinite"] or (s["loss"] is not None and not math.isfinite(s["loss"])):
+            return s["i"]
+    return None
+
+
 # after the baseline, in order of value
 PROBES: list[Probe] = [
+    Probe("nan_origin", "NaN origin", lambda b: _first_bad(b) is not None, lambda b: _first_bad(b) + 1, EAGER),
     Probe("eager", "clamp check without torch.compile", lambda b: bool((b.get("measures") or {}).get("compiled")),
           lambda b: max(T.CLAMP_SAMPLE_STEPS) + 1, EAGER),
 ]
@@ -71,6 +81,21 @@ def _spec(target: Target, probe: str, steps: int, tmpdir: Path, env: dict | None
                        "args": list(target.args), "cwd": str(target.cwd)},
             "probe": probe, "steps": steps, "tmpdir": str(d), "session_start_ns": time.time_ns(),
             "result": str(d / "result.json"), "env": env or {}}
+
+
+def _with_origin(f: Finding, m: dict) -> Finding:
+    origin, inf = m.get("origin"), m.get("first_inf")
+    lines = []
+    if origin:
+        how = f"in the backward of {origin['op']}" if origin["phase"] == "backward" else origin["op"]
+        lines.append(f"first NaN at {origin['where'] or 'an unknown line'}: {how}, step {origin['step']}")
+    if inf and (not origin or inf["step"] <= origin["step"]):
+        lines.append(f"the first inf before it: {inf['where'] or 'an unknown line'}: {inf['op']} gave inf at step {inf['step']}")
+    if not lines:
+        lines.append("goodnight re-ran the script with every torch call checked and did not find where it started "
+                     "(it may depend on randomness)")
+    where = (origin or {}).get("where") or (inf or {}).get("where") or f.where
+    return dataclasses.replace(f, evidence=f.evidence + tuple(lines), where=where)
 
 
 def _same_crash(a: Finding, b: Finding) -> bool:
@@ -113,6 +138,9 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
             res = run_probe(_spec(target, probe.name, probe.steps(base), tmpdir, probe.env), timeout_s=remaining)
             results.append(res)
             ran.append(probe.label)
+            if probe.name == "nan_origin":
+                findings = [_with_origin(f, res.get("measures") or {}) if f.id == "nonfinite" else f for f in findings]
+                continue
             for f in analyze(res):
                 if not any(_same_crash(f, g) for g in findings):
                     findings.append(f)

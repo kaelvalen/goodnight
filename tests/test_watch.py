@@ -35,3 +35,33 @@ def test_clamp_watch_ignores_data_and_eval_and_masking():
     assert sites(no_grad) == {}
     mask = torch.rand(10, 10) > 0.5
     assert sites(lambda: torch.randn(10, 10, requires_grad=True).masked_fill(mask, float("-inf")).softmax(-1)) == {}
+
+
+def test_nan_watch_points_at_birth():
+    import pytest
+
+    from goodnight.instruments import StopProbe
+    from goodnight.watch import NanWatch
+    watch = NanWatch(HERE, lambda: 7)
+    x = torch.full((4,), 100.0)
+    with pytest.raises(StopProbe):
+        with watch:
+            y = x.exp()  # line A: inf
+            y - y  # line B: NaN
+    assert watch.first_inf["op"] == "exp" and watch.first_inf["where"] == f"test_watch.py:{LINE_A}"
+    assert watch.origin == {"kind": "nan", "op": "sub", "where": f"test_watch.py:{LINE_A + 1}", "step": 7,
+                            "phase": "forward"}
+
+
+LINE_A = test_nan_watch_points_at_birth.__code__.co_firstlineno + 9
+
+
+def test_nan_watch_ignores_masking_and_inherited_nan():
+    from goodnight.watch import NanWatch
+    watch = NanWatch(HERE, lambda: 0)
+    mask = torch.zeros(4, 4, dtype=torch.bool)
+    mask[:, 0] = True
+    with watch:
+        torch.randn(4, 4).masked_fill(mask, float("-inf")).softmax(-1)
+        torch.tensor([float("nan"), 1.0]) * 2
+    assert watch.origin is None and watch.first_inf is None

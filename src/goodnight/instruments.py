@@ -119,6 +119,7 @@ class Recorder:
             self._loss = float(t.detach())
 
     def _step_pre(self, optimizer, args, kwargs):
+        self._watch_off()  # watch the user's forward and backward, not our statistics or the optimizer
         params = [p for g in optimizer.param_groups for p in g["params"]]
         if any(id(p) not in self.param_names for p in params):
             self.param_names.update({k: v for k, v in name_params(self.roots, params).items()
@@ -176,6 +177,10 @@ class Recorder:
 
     def __enter__(self):
         self.t0 = time.perf_counter()
+        if self.watch is not None and 0 in self.watch_steps:
+            self.watch.__enter__()
+            self._watch_on = True
+            self.watched_steps += 1
         self._handles = [
             optimizer_hooks.register_optimizer_step_pre_hook(self._step_pre),
             optimizer_hooks.register_optimizer_step_post_hook(self._step_post),

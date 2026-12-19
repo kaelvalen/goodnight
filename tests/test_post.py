@@ -82,3 +82,10 @@ def test_tail_reports_bad_samples():
     assert t["errors"][0] == {"index": 99, "type": "ValueError", "message": "bad file"}
     assert 98 in t["nonfinite"] and t["checked"] == 16
     assert tail(Stream(), 16, 30) == {"skipped": "iterable dataset"}
+
+
+def test_train_eval_skips_nonfinite_output():
+    m = torch.nn.Linear(4, 4)
+    with torch.no_grad():
+        m.weight.fill_(float("nan"))
+    assert train_eval(m, (torch.randn(2, 4),), {}) == {"skipped": "model output is not finite"}

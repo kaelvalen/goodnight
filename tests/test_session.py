@@ -34,3 +34,21 @@ def test_crashed_baseline_skips_probes(script):
     s = script("crash_compiled.py")
     rep = run_session(Target(s, None, [], s.parent), budget_s=120)
     assert "Other probes were not run because the baseline crashed" in [f.title for f in rep.findings]
+
+
+def test_backward_origin(script, tmp_path):
+    s = script("broken_sqrt_backward.py")
+    spec = spec_for(s, tmp_path, steps=1) | {"probe": "nan_origin", "env": {"TORCHDYNAMO_DISABLE": "1"}}
+    r = run_probe(spec, 120)
+    line = next(i for i, l in enumerate(s.read_text().splitlines(), 1) if "torch.sqrt" in l)
+    assert r["measures"]["origin"] == {"kind": "nan", "phase": "backward", "op": "SqrtBackward0",
+                                       "where": f"broken_sqrt_backward.py:{line}", "step": 0}
+
+
+@pytest.mark.parametrize("name,needle", [("broken_unbounded_exp.py", "y.sum(0"), ("nan_loss.py", "torch.log")])
+def test_nonfinite_points_at_line(script, name, needle):
+    s = script(name)
+    line = next(i for i, l in enumerate(s.read_text().splitlines(), 1) if needle in l)
+    proc, rep = run_goodnight(str(s))
+    [f] = [f for f in rep["findings"] if f["id"] == "nonfinite"]
+    assert any(f"{name}:{line}" in e for e in f["evidence"]), f

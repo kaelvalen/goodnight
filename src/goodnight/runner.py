@@ -3,18 +3,20 @@
 import builtins
 import json
 import os
+import re
 import runpy
 import signal
 import sys
 import time
 import traceback
+import warnings
 from pathlib import Path
 
 from . import post
 from . import thresholds as T
 from .instruments import Recorder, StopProbe
 from .taps import LoaderTap, LossTap
-from .watch import ClampWatch, user_path
+from .watch import ClampWatch, NanWatch, user_path
 from .sandbox import Policy, SideEffectLog, default_exempt, install
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,6 +62,36 @@ def _measures(rec: Recorder, loader: LoaderTap, losses: LossTap) -> dict:
         m["loader"] = {"wait_s": [s["wait"] or 0.0 for s in rec.steps],
                        "step_s": [b - a for a, b in zip([0.0] + ts, ts)]}
     return m
+
+
+def torch_anomaly(traces: list[str]) -> None:
+    """Anomaly mode: backward raises at the first function returning NaN, after warning with the forward
+    stack of the op that made it."""
+    import torch
+
+    torch.autograd.set_detect_anomaly(True)
+    warnings.filterwarnings("always", message="Error detected in")
+    real = warnings.showwarning
+
+    def show(message, *args, **kwargs):
+        if str(message).startswith("Error detected in"):
+            traces.append(str(message))
+        return real(message, *args, **kwargs)
+
+    warnings.showwarning = show
+
+
+def _backward_origin(error: dict | None, traces: list[str], roots: list[str], step: int) -> dict | None:
+    m = re.search(r"Function '(\w+)' returned nan values", (error or {}).get("message", ""))
+    if not m:
+        return None
+    where = None
+    for trace in traces[-1:]:
+        for f, line in re.findall(r'File "(.+?)", line (\d+)', trace):
+            rel = user_path(f, roots)
+            if rel is not None:
+                where = f"{rel}:{line}"  # keep the innermost one in the user's code
+    return {"kind": "nan", "phase": "backward", "op": m.group(1), "where": where, "step": step}
 
 
 def _post(rec: Recorder, loader: LoaderTap, losses: LossTap) -> dict:
@@ -131,7 +163,15 @@ def main(argv: list[str] | None = None) -> int:
     probe = spec["probe"]
     loader = LoaderTap()
     clamps = ClampWatch(roots)
-    rec = Recorder(spec["steps"], loader, clamps, T.CLAMP_SAMPLE_STEPS, watch_compiled=probe == "eager")
+    nan = None
+    anomaly_traces: list[str] = []
+    if probe == "nan_origin":
+        rec = Recorder(spec["steps"], loader, None, (), watch_compiled=True)
+        nan = NanWatch(roots, lambda: len(rec.steps))
+        rec.watch, rec.watch_steps = nan, set(range(spec["steps"]))
+        torch_anomaly(anomaly_traces)
+    else:
+        rec = Recorder(spec["steps"], loader, clamps, T.CLAMP_SAMPLE_STEPS, watch_compiled=probe == "eager")
     losses = LossTap(lambda: len(rec.steps))
     result: dict = {"probe": spec["probe"], "status": "crashed", "startup_s": None, "wall_s": 0.0,
                     "steps": [], "error": None, "side_effects": None, "measures": {}}
@@ -181,6 +221,10 @@ def main(argv: list[str] | None = None) -> int:
         result["side_effects"] = log.to_dict()
         result["measures"] = _measures(rec, loader, losses)
         result["measures"]["compiled"] = rec.compiled
+        if nan is not None:
+            result["measures"]["origin"] = nan.origin or _backward_origin(result.get("error"), anomaly_traces,
+                                                                          roots, len(rec.steps))
+            result["measures"]["first_inf"] = nan.first_inf
         result["measures"]["clamp_steps"] = rec.watched_steps
         result["measures"]["clamps"] = ({"skipped": "compiled"} if rec.compiled and probe != "eager" else
                                         [{"where": w, "op": s["op"], "bounds": s["bounds"], "elements": s["elements"],

@@ -85,6 +85,8 @@ def train_eval(root: torch.nn.Module, args: tuple, kwargs: dict) -> dict:
         tr1, tr2 = _flat(root(*args, **kwargs)), _flat(root(*args, **kwargs))
     if ev is None or tr1 is None or ev.shape != tr1.shape:
         return {"skipped": "model output has no comparable floating tensors"}
+    if not (bool(torch.isfinite(ev).all()) and bool(torch.isfinite(tr1).all())):
+        return {"skipped": "model output is not finite"}
     if (tr1 - tr2).norm() > 1e-6 * (tr1.norm() + 1e-12):
         return {"skipped": "train mode output is random"}
     return {"rel_diff": float((tr1 - ev).norm() / (ev.norm() + 1e-12))}

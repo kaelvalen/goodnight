@@ -45,8 +45,9 @@ def _grad_stats(grads: list[torch.Tensor]) -> list[tuple[float, float]]:
 
 
 class Recorder:
-    def __init__(self, max_steps: int):
+    def __init__(self, max_steps: int, loader=None):
         self.max_steps = max_steps
+        self.loader = loader  # a LoaderTap, when one is installed
         self.steps: list[dict] = []
         self.param_names: dict[int, str] = {}
         self.roots: list[torch.nn.Module] = []
@@ -87,6 +88,12 @@ class Recorder:
             grads[name] = [norm, zero]
             if norm != norm or norm in (float("inf"), float("-inf")):
                 nonfinite.append(name)
+        wait = None
+        if self.loader is not None:
+            if not self.steps:
+                self.loader.mark_training_loader()
+            wait = self.loader.close_step()
+        lr = optimizer.param_groups[0].get("lr") if optimizer.param_groups else None
         self._pending[id(optimizer)] = {
             "i": len(self.steps),
             "opt": self._opts.setdefault(id(optimizer), len(self._opts)),
@@ -96,6 +103,8 @@ class Recorder:
             "none_grads": [self.param_names[id(p)] for p in live if p.grad is None],
             "nonfinite": nonfinite,
             "mem": torch.cuda.memory_allocated() if torch.cuda.is_initialized() else None,
+            "wait": wait,
+            "lr": float(lr) if lr is not None else None,
         }
         self._loss = None
 

@@ -133,3 +133,16 @@ def test_budget_without_value(tmp_path):
     import sys
     proc = subprocess.run([sys.executable, "-m", "goodnight.cli", "--budget"], capture_output=True, text=True)
     assert proc.returncode == 2 and "--budget needs a value, like 8m" in proc.stderr
+
+
+@pytest.mark.parametrize("name,fid", [("broken_init_logits.py", "initial_loss"), ("broken_slow_loader.py", "loader_bottleneck")])
+def test_task2_warnings(script, name, fid):
+    proc, rep = run_goodnight(str(script(name)))
+    assert fid in [f["id"] for f in rep["findings"] if f["level"] == "WARN"], proc.stdout
+
+
+@pytest.mark.parametrize("name", ["healthy_classifier.py", "healthy_dict_batches.py"])
+def test_task2_healthy(script, name):
+    proc, rep = run_goodnight(str(script(name)))
+    assert proc.returncode == 0 and not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
+    assert rep["probes"]["baseline"]["loss_fn"]["fn"] == "cross_entropy"

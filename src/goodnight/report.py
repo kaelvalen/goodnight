@@ -17,6 +17,7 @@ class Report:
     protected: dict[str, int] = field(default_factory=dict)
     goodnight_error: str | None = None
     checked: dict | None = None  # steps, wall_s, startup_s of the baseline: what the verdict rests on
+    probes: dict[str, dict] = field(default_factory=dict)  # raw measures per probe, for calibration
 
 
 def verdict(r: Report) -> str:
@@ -82,5 +83,6 @@ def write_files(r: Report, directory: Path) -> tuple[Path, Path]:
         "protected": r.protected,
         "goodnight_error": r.goodnight_error,
         "checked": r.checked,
+        "probes": r.probes,
     }, indent=2) + "\n")
     return md, js

@@ -1,0 +1,161 @@
+"""Taps on the data loader and the loss functions: what the training loop was fed and what it computed."""
+
+import time
+from typing import Callable
+
+import torch
+import torch.nn.functional as F
+from torch.utils.data import DataLoader
+
+
+class _TappedIter:
+    def __init__(self, tap: "LoaderTap", loader, real, length: int | None):
+        self.tap, self.loader, self.real, self.length = tap, loader, real, length
+        self.count = 0
+        self.first = None
+
+    def __iter__(self):
+        return self
+
+    def __len__(self):
+        return self.length if self.length is not None else len(self.real)
+
+    def __getattr__(self, name):  # e.g. a script calling iterator internals
+        return getattr(self.real, name)
+
+    def __next__(self):
+        t0 = time.perf_counter()
+        try:
+            mode = self.tap.mode
+            if mode == "cut" and self.count >= self.tap.cut_batches:
+                raise StopIteration
+            if mode == "repeat":
+                if self.length is not None and self.count >= self.length:
+                    raise StopIteration
+                if self.first is None:
+                    self.first = next(self.real)
+                batch = self.first
+            else:
+                batch = next(self.real)
+            self.count += 1
+            self.tap.last_loader_id = id(self.loader)
+            return batch
+        finally:
+            self.tap.current_wait += time.perf_counter() - t0
+
+
+class LoaderTap:
+    """Wraps DataLoader iteration: times the wait for each batch, and can cut epochs short or repeat
+    the first batch. The training loader is the one that fed the first optimizer step."""
+
+    def __init__(self):
+        self.mode: str = "plain"  # plain | cut | repeat
+        self.cut_batches = 3
+        self.train_loader_id: int | None = None
+        self.last_loader_id: int | None = None
+        self.iters: dict[int, int] = {}
+        self.datasets: dict[int, object] = {}
+        self.wait_s: list[float] = []
+        self.current_wait = 0.0
+        self.on_new_epoch: Callable[[int], None] | None = None
+        self._restore: list = []
+
+    @property
+    def epochs(self) -> int:
+        return self.iters.get(self.train_loader_id, 0) if self.train_loader_id is not None else 0
+
+    def close_step(self) -> float:
+        w, self.current_wait = self.current_wait, 0.0
+        self.wait_s.append(w)
+        return w
+
+    def mark_training_loader(self) -> None:
+        if self.train_loader_id is None and self.last_loader_id is not None:
+            self.train_loader_id = self.last_loader_id
+
+    def install(self) -> None:
+        real_iter, real_len = DataLoader.__iter__, DataLoader.__len__
+        tap = self
+
+        def real_length(loader) -> int | None:
+            try:
+                return real_len(loader)
+            except TypeError:  # iterable dataset without __len__
+                return None
+
+        def gn_iter(loader):
+            key = id(loader)
+            tap.iters[key] = tap.iters.get(key, 0) + 1
+            tap.datasets[key] = loader.dataset
+            if key == tap.train_loader_id and tap.on_new_epoch is not None:
+                tap.on_new_epoch(tap.iters[key])
+            n = real_length(loader)
+            if tap.mode == "cut" and n is not None:
+                n = min(n, tap.cut_batches)
+            return _TappedIter(tap, loader, real_iter(loader), n)
+
+        def gn_len(loader):
+            n = real_len(loader)
+            return min(n, tap.cut_batches) if tap.mode == "cut" else n
+
+        DataLoader.__iter__, DataLoader.__len__ = gn_iter, gn_len
+        self._restore = [("__iter__", real_iter), ("__len__", real_len)]
+
+    def remove(self) -> None:
+        for name, real in self._restore:
+            setattr(DataLoader, name, real)
+        self._restore = []
+
+
+LOSS_FNS = ("cross_entropy", "nll_loss", "binary_cross_entropy", "binary_cross_entropy_with_logits",
+            "mse_loss", "l1_loss", "smooth_l1_loss", "huber_loss")
+MAX_CALLS_PER_STEP = 3
+
+
+class LossTap:
+    """Records calls to torch's loss functions (modules call them too): which loss, its value, the number
+    of classes for cross-entropy, and the target tensor (by reference)."""
+
+    def __init__(self, step_of: Callable[[], int]):
+        self.step_of = step_of
+        self.calls: list[dict] = []
+        self.last_target: torch.Tensor | None = None
+        self._per_step: dict[int, int] = {}
+        self._restore: list = []
+
+    def _record(self, name, args, kwargs, out):
+        if not torch.is_grad_enabled():  # an eval loop
+            return
+        step = self.step_of()
+        if self._per_step.get(step, 0) >= MAX_CALLS_PER_STEP:
+            return
+        self._per_step[step] = self._per_step.get(step, 0) + 1
+        inp = args[0] if args else kwargs.get("input")
+        target = args[1] if len(args) > 1 else kwargs.get("target")
+        classes = None
+        if name in ("cross_entropy", "nll_loss") and isinstance(inp, torch.Tensor) and inp.dim() >= 2 \
+                and isinstance(target, torch.Tensor) and not target.is_floating_point():
+            classes = int(inp.shape[1])
+        value = float(out.detach()) if isinstance(out, torch.Tensor) and out.numel() == 1 else None
+        self.calls.append({"step": step, "fn": name, "value": value, "classes": classes,
+                           "smoothing": float(kwargs.get("label_smoothing", 0.0) or 0.0)})
+        if isinstance(target, torch.Tensor):
+            self.last_target = target
+
+    def install(self) -> None:
+        for name in LOSS_FNS:
+            real = getattr(F, name)
+
+            def wrapped(*args, _real=real, _name=name, **kwargs):
+                out = _real(*args, **kwargs)
+                self._record(_name, args, kwargs, out)
+                return out
+
+            wrapped.__name__, wrapped.__doc__, wrapped.__wrapped__ = name, real.__doc__, real
+            setattr(F, name, wrapped)
+            self._restore.append((name, real))
+
+    def remove(self) -> None:
+        for name, real in self._restore:
+            setattr(F, name, real)
+        self._restore = []

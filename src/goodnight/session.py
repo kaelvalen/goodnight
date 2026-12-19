@@ -86,6 +86,7 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
                      "blocked_uploads": len(side.get("blocked") or [])}
         checked = {"steps": len(result["steps"]), "wall_s": result.get("wall_s") or 0.0,
                    "startup_s": result.get("startup_s")}
-        return Report(target.label(), findings, protected, error, checked)
+        return Report(target.label(), findings, protected, error, checked,
+                      {"baseline": result.get("measures") or {}})
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)

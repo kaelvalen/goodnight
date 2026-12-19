@@ -76,3 +76,26 @@ def test_cleanup_raised_after_stop_is_not_a_crash():
     fs = analyze_baseline(result("done", [step(i, 1.0) for i in range(5)], e))
     assert [(f.level, f.id) for f in fs] == [("UNSEEN", "cleanup_raised")]
     assert "OSError: flush" in fs[0].title
+
+
+def with_measures(steps, **measures):
+    return result("done", steps) | {"measures": measures}
+
+
+def test_initial_loss_warn():
+    steps = [step(i, 1.0) for i in range(5)]
+    ce = {"fn": "cross_entropy", "classes": 10, "smoothing": 0.0, "first": 9.0}
+    [f] = analyze_baseline(with_measures(steps, loss_fn=ce))
+    assert (f.level, f.id) == ("WARN", "initial_loss")
+    assert "expected about ln 10 = 2.30 at initialization, got 9.00" in f.evidence
+    for change in ({"first": 2.4}, {"smoothing": 0.1}, {"first": 0.3}):
+        assert analyze_baseline(with_measures(steps, loss_fn=ce | change)) == []
+
+
+def test_loader_bottleneck_warn():
+    steps = [step(i, 1.0) for i in range(20)]
+    slow = {"wait_s": [0.08] * 20, "step_s": [0.1] * 20}
+    [f] = analyze_baseline(with_measures(steps, loader=slow))
+    assert (f.level, f.id) == ("WARN", "loader_bottleneck")
+    assert "the training loop waited for data 80% of the time (0.080 s of 0.100 s per step)" in f.evidence
+    assert analyze_baseline(with_measures(steps, loader={"wait_s": [0.001] * 20, "step_s": [0.002] * 20})) == []

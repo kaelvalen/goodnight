@@ -11,6 +11,7 @@ import traceback
 from pathlib import Path
 
 from .instruments import Recorder, StopProbe
+from .taps import LoaderTap, LossTap
 from .sandbox import Policy, SideEffectLog, default_exempt, install
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,6 +48,20 @@ def _raised_while_stopping(e: BaseException) -> bool:
     return False
 
 
+def _measures(rec: Recorder, loader: LoaderTap, losses: LossTap) -> dict:
+    m: dict = {}
+    first = next((c for c in losses.calls if c["step"] == 0), None)
+    m["loss_fn"] = None if first is None else {"fn": first["fn"], "classes": first["classes"],
+                                               "smoothing": first["smoothing"], "first": first["value"]}
+    if loader.train_loader_id is None:
+        m["loader"] = None
+    else:
+        ts = [s["t"] for s in rec.steps]
+        m["loader"] = {"wait_s": [s["wait"] or 0.0 for s in rec.steps],
+                       "step_s": [b - a for a, b in zip([0.0] + ts, ts)]}
+    return m
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     real_open = builtins.open
@@ -57,9 +72,11 @@ def main(argv: list[str] | None = None) -> int:
     roots = [os.path.dirname(script)] if script else []
     roots.append(os.path.abspath(target["cwd"]))
     log = SideEffectLog()
-    rec = Recorder(spec["steps"])
+    loader = LoaderTap()
+    rec = Recorder(spec["steps"], loader)
+    losses = LossTap(lambda: len(rec.steps))
     result: dict = {"probe": spec["probe"], "status": "crashed", "startup_s": None, "wall_s": 0.0,
-                    "steps": [], "error": None, "side_effects": None}
+                    "steps": [], "error": None, "side_effects": None, "measures": {}}
     stopping = {"timeout": False}
 
     def on_term(signum, frame):
@@ -70,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     sys.dont_write_bytecode = True
     try:
         install(Policy(Path(spec["tmpdir"]), spec["session_start_ns"], default_exempt()), log)
+        loader.install()
+        losses.install()
         with rec:
             if script:
                 sys.argv = [script, *target["args"]]
@@ -102,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         if rec.steps:
             result["startup_s"] = (rec.t0 - t_start) + rec.steps[0]["t"]
         result["side_effects"] = log.to_dict()
+        result["measures"] = _measures(rec, loader, losses)
         with real_open(spec["result"], "w") as f:
             json.dump(result, f)
     return 0

@@ -3,6 +3,7 @@
 import math
 from collections import defaultdict
 
+from . import thresholds as T
 from .findings import Finding
 
 MIN_RECORDS_FOR_DEAD = 3
@@ -73,9 +74,40 @@ def _dead(steps: list[dict]) -> list[Finding]:
                     tuple(dead[:20]) + ((f"... and {n - 20} more",) if n > 20 else ()))]
 
 
+def _initial_loss(m: dict) -> list[Finding]:
+    lf = m.get("loss_fn")
+    if not lf or lf["fn"] != "cross_entropy" or lf["smoothing"] or not lf["classes"] or lf["classes"] < 2 \
+            or lf["first"] is None:
+        return []
+    c, first = lf["classes"], lf["first"]
+    expected = math.log(c)
+    if first > T.INITIAL_LOSS_RATIO * expected and first - expected > T.INITIAL_LOSS_MIN_EXCESS:
+        return [Finding("WARN", "initial_loss", "The first loss is far above what an untrained classifier gives",
+                        (f"expected about ln {c} = {expected:.2f} at initialization, got {first:.2f}",
+                         "logits that start this large usually mean a scaling bug or a bad initialization"))]
+    return []
+
+
+def _loader(m: dict) -> list[Finding]:
+    ld = m.get("loader")
+    if not ld:
+        return []
+    wait, step = ld["wait_s"][T.LOADER_SKIP_FIRST:], ld["step_s"][T.LOADER_SKIP_FIRST:]
+    if len(step) < 5 or sum(step) <= 0:
+        return []
+    share, mean_wait, mean_step = sum(wait) / sum(step), sum(wait) / len(wait), sum(step) / len(step)
+    if share >= T.LOADER_SHARE and mean_wait >= T.LOADER_MIN_WAIT_S:
+        return [Finding("WARN", "loader_bottleneck", "The data loader is the bottleneck",
+                        (f"the training loop waited for data {share:.0%} of the time "
+                         f"({mean_wait:.3f} s of {mean_step:.3f} s per step)",
+                         "more DataLoader workers, pin_memory, or preprocessing ahead of time would speed up the run"))]
+    return []
+
+
 def analyze_baseline(result: dict) -> list[Finding]:
     steps = result.get("steps") or []
-    findings = _crash(result) + _nonfinite(steps) + _dead(steps)
+    m = result.get("measures") or {}
+    findings = _crash(result) + _nonfinite(steps) + _dead(steps) + _initial_loss(m) + _loader(m)
     if not steps and result["status"] in ("done", "finished"):
         findings.append(Finding("UNSEEN", "no_steps", "goodnight saw no optimizer step; nothing was checked"))
     return findings

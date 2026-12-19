@@ -12,7 +12,7 @@ import traceback
 import warnings
 from pathlib import Path
 
-from . import post
+from . import ckpt, post
 from . import thresholds as T
 from .instruments import Recorder, StopProbe
 from .taps import LoaderTap, LossTap
@@ -62,6 +62,23 @@ def _measures(rec: Recorder, loader: LoaderTap, losses: LossTap) -> dict:
         m["loader"] = {"wait_s": [s["wait"] or 0.0 for s in rec.steps],
                        "step_s": [b - a for a, b in zip([0.0] + ts, ts)]}
     return m
+
+
+def _roundtrips(saves: list[dict], roots) -> list[dict]:
+    last: dict[str, dict] = {}
+    for s in saves:
+        last.pop(s["real"], None)
+        last[s["real"]] = s  # latest write of each path, in order
+    rows = []
+    for s in list(last.values())[-3:]:
+        try:
+            row = ckpt.roundtrip(s["target"], s["kind"], roots)
+        except BaseException as e:  # noqa: BLE001  goodnight's own failure is never a finding
+            row = {"path": s["target"], "ok": True, "error": None, "full_unpickle": False, "matched": None,
+                   "missing": [], "unexpected": [], "mismatched": [], "skipped": f"goodnight error: {e}"}
+        row["path"] = s["real"]
+        rows.append(row)
+    return rows
 
 
 def torch_anomaly(traces: list[str]) -> None:
@@ -172,6 +189,16 @@ def main(argv: list[str] | None = None) -> int:
         torch_anomaly(anomaly_traces)
     else:
         rec = Recorder(spec["steps"], loader, clamps, T.CLAMP_SAMPLE_STEPS, watch_compiled=probe == "eager")
+    epoch_stop = {"hit": False}
+    if probe == "short_epoch":
+        loader.mode, loader.cut_batches = "cut", T.SHORT_EPOCH_BATCHES
+
+        def new_epoch(n):
+            if n > T.SHORT_EPOCH_EPOCHS:  # two epochs, with their epoch-end code, are behind us
+                epoch_stop["hit"] = True
+                raise StopProbe()
+
+        loader.on_new_epoch = new_epoch
     losses = LossTap(lambda: len(rec.steps))
     result: dict = {"probe": spec["probe"], "status": "crashed", "startup_s": None, "wall_s": 0.0,
                     "steps": [], "error": None, "side_effects": None, "measures": {}}
@@ -221,6 +248,11 @@ def main(argv: list[str] | None = None) -> int:
         result["side_effects"] = log.to_dict()
         result["measures"] = _measures(rec, loader, losses)
         result["measures"]["compiled"] = rec.compiled
+        if probe == "short_epoch":
+            result["measures"]["epochs"] = loader.epochs - 1 if epoch_stop["hit"] else loader.epochs
+            result["measures"]["ended_by"] = ("epoch" if epoch_stop["hit"] else
+                                              "steps" if len(rec.steps) >= spec["steps"] else result["status"])
+            result["measures"]["roundtrip"] = _roundtrips(log.saves, rec.roots) if rec.steps else []
         if nan is not None:
             result["measures"]["origin"] = nan.origin or _backward_origin(result.get("error"), anomaly_traces,
                                                                           roots, len(rec.steps))

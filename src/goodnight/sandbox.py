@@ -35,10 +35,11 @@ class SideEffectLog:
     blocked: list[str] = field(default_factory=list)
     watched: dict[str, dict[str, list[int]]] = field(default_factory=dict)
     created_dirs: list[str] = field(default_factory=list)
+    saves: list[dict] = field(default_factory=list)  # checkpoints: real path, where it went, writer
 
     def to_dict(self) -> dict:
         return {"redirected": self.redirected, "skipped": self.skipped, "blocked": self.blocked,
-                "watched": self.watched, "created_dirs": self.created_dirs}
+                "watched": self.watched, "created_dirs": self.created_dirs, "saves": self.saves}
 
 
 class Blocked(Exception):
@@ -258,7 +259,7 @@ def install(policy: Policy, log: SideEffectLog) -> None:
     os.rmdir = guarded_delete(real_rmdir)
     os.rename, os.replace = guarded_move(real_rename), guarded_move(real_replace)
     shutil.rmtree = gn_rmtree
-    _patch_writers(write_target)
+    _patch_writers(write_target, log)
     _patch_hub(log)
 
 
@@ -276,7 +277,7 @@ def _patch_bound_opens(gn_open) -> None:
         pass
 
 
-def _patch_writers(write_target) -> None:
+def _patch_writers(write_target, log: SideEffectLog) -> None:
     """torch.save and safetensors write from C++/Rust when given a path, bypassing open()."""
     import importlib.util
 
@@ -287,7 +288,9 @@ def _patch_writers(write_target) -> None:
 
     def gn_save(obj, f, *args, **kwargs):
         if isinstance(f, (str, bytes, os.PathLike)):
+            real = os.path.abspath(os.fsdecode(f))
             f = write_target(f, copy_existing=False) or f
+            log.saves.append({"real": real, "target": os.path.abspath(os.fsdecode(f)), "kind": "torch"})
         return real_save(obj, f, *args, **kwargs)
 
     torch.save = torch.serialization.save = gn_save
@@ -298,8 +301,10 @@ def _patch_writers(write_target) -> None:
         real_save_file = st.save_file
 
         def gn_save_file(tensors, filename, *args, **kwargs):
-            return real_save_file(tensors, write_target(filename, copy_existing=False) or filename,
-                                  *args, **kwargs)
+            target = write_target(filename, copy_existing=False) or filename
+            log.saves.append({"real": os.path.abspath(os.fsdecode(filename)),
+                              "target": os.path.abspath(os.fsdecode(target)), "kind": "safetensors"})
+            return real_save_file(tensors, target, *args, **kwargs)
 
         st.save_file = gn_save_file
 

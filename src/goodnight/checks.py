@@ -198,6 +198,8 @@ def analyze(result: dict) -> list[Finding]:
     if probe == "baseline":
         return analyze_baseline(result)
     m = result.get("measures") or {}
+    if probe == "short_epoch":
+        return _short_epoch(result, m)
     if probe == "eager":
         if result["status"] == "crashed" and result.get("error"):
             e = result["error"]
@@ -206,3 +208,35 @@ def analyze(result: dict) -> list[Finding]:
                             (), e.get("where"))]
         return _clamps(m)
     return []
+
+
+def _short_epoch(result: dict, m: dict) -> list[Finding]:
+    out = []
+    for f in _crash(result):
+        if f.id == "crash":
+            f = Finding("FAIL", "crash", "The script crashed at the end of an epoch: " + f.title.split(": ", 1)[1],
+                        f.evidence + ("goodnight cut every epoch to a few batches so this code ran in the first minute",),
+                        f.where)
+        out.append(f)
+    for r in m.get("roundtrip") or []:
+        if r.get("skipped"):
+            continue
+        if not r["ok"]:
+            out.append(Finding("FAIL", "ckpt_unreadable", f"Checkpoint {r['path']} does not load back: {r['error']}"))
+            continue
+        if r["missing"] or r["mismatched"]:
+            ev = tuple(f"missing: {k}" for k in r["missing"][:10]) + tuple(r["mismatched"][:10])
+            out.append(Finding("FAIL", "ckpt_mismatch",
+                               f"Checkpoint {r['path']} does not match the model ({r['matched']})",
+                               ev + ("loading it with load_state_dict would fail",)))
+        if r["full_unpickle"]:
+            out.append(Finding("UNSEEN", "ckpt_needs_unpickle",
+                               f"Checkpoint {r['path']} loads only with weights_only=False, so it was checked with full unpickling"))
+    if result["status"] != "crashed":
+        if not m.get("roundtrip"):
+            out.append(Finding("UNSEEN", "no_checkpoint",
+                               f"No checkpoint was saved in {m.get('epochs', 0)} short epochs, so saving and loading back were not tested"))
+        if m.get("ended_by") == "steps" and m.get("epochs", 0) < T.SHORT_EPOCH_EPOCHS:
+            out.append(Finding("UNSEEN", "no_epoch_boundary",
+                               "No epoch boundary seen: the training loader was never iterated again, so epoch-end code was not tested"))
+    return out

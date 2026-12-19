@@ -31,3 +31,11 @@ TAIL_SECONDS = 30
 # sampled steps, per call site. provisional
 CLAMP_SATURATION = 0.9
 CLAMP_SAMPLE_STEPS = (1, 10, 30)
+
+# Short epoch: every DataLoader cut to a few batches, stopped when the training loader starts its
+# third epoch (two epochs of epoch-end code ran) or after a step cap.
+SHORT_EPOCH_BATCHES = 3
+SHORT_EPOCH_EPOCHS = 2
+SHORT_EPOCH_MAX_STEPS = 40
+# A saved dict of tensors is compared with a model when it holds at least this share of its keys.
+CKPT_MATCH_MIN_OVERLAP = 0.5

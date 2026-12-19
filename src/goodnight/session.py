@@ -72,6 +72,9 @@ PROBES: list[Probe] = [
     Probe("nan_origin", "NaN origin", lambda b: _first_bad(b) is not None, lambda b: _first_bad(b) + 1, EAGER),
     Probe("eager", "clamp check without torch.compile", lambda b: bool((b.get("measures") or {}).get("compiled")),
           lambda b: max(T.CLAMP_SAMPLE_STEPS) + 1, EAGER),
+    Probe("short_epoch", "short epoch",
+          lambda b: True if (b.get("measures") or {}).get("loader") else "needs a DataLoader to cut epochs short",
+          lambda b: T.SHORT_EPOCH_MAX_STEPS),
 ]
 
 

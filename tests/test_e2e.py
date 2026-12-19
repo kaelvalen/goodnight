@@ -174,3 +174,33 @@ def test_clamp_line(script):
 def test_task4_healthy(script, name):
     proc, rep = run_goodnight(str(script(name)))
     assert proc.returncode == 0 and not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
+
+
+def test_epoch_end_crash(script):
+    proc, rep = run_goodnight(str(script("broken_epoch_end_crash.py")))
+    [f] = [f for f in rep["findings"] if f["id"] == "crash"]
+    assert f["title"].startswith("The script crashed at the end of an epoch: KeyError") and f["where"].endswith(":21")
+
+
+def test_ckpt_mismatch(script):
+    proc, rep = run_goodnight(str(script("broken_ckpt_mismatch.py")))
+    [f] = [f for f in rep["findings"] if f["id"] == "ckpt_mismatch"]
+    assert f["level"] == "FAIL" and any("body.weight: saved (32, 16), model (64, 16)" in e for e in f["evidence"])
+
+
+def test_healthy_epochs_ckpt(script):
+    s = script("healthy_epochs_ckpt.py")
+    (s.parent / "checkpoints").mkdir()
+    (s.parent / "checkpoints" / "last.pt").write_bytes(b"old run")
+    proc, rep = run_goodnight(str(s))
+    assert proc.returncode == 0 and not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout
+    se = rep["probes"]["short_epoch"]
+    assert se["epochs"] == 2 and len(se["roundtrip"]) == 1 and se["roundtrip"][0]["ok"]
+    assert (s.parent / "checkpoints" / "last.pt").read_bytes() == b"old run"
+
+
+@pytest.mark.parametrize("name,fid", [("healthy_rare_ckpt.py", "no_checkpoint"), ("healthy_cycle_loader.py", "no_epoch_boundary")])
+def test_short_epoch_unseen(script, name, fid):
+    proc, rep = run_goodnight(str(script(name)))
+    assert proc.returncode == 0 and fid in [f["id"] for f in rep["findings"] if f["level"] == "UNSEEN"], proc.stdout
+    assert not [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")], proc.stdout

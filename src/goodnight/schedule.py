@@ -91,7 +91,10 @@ def describe(tap: SchedulerTap, opt_steps: int, train_len: int | None, cli_total
     if tap.sched_steps >= 2:
         r = opt_steps / tap.sched_steps
         # the probe stops right after the last optimizer step, before the script's scheduler.step()
-        out["per"], out["opt_per_sched"] = "step", round(r) if r >= 0.9 and abs(r - round(r)) < 0.1 * round(r) else r
+        if train_len and r > 1.5 and abs(r - train_len) <= 0.1 * train_len:
+            out["per"], out["opt_per_sched"] = "epoch", train_len  # stepped at each end of a short epoch
+        else:
+            out["per"], out["opt_per_sched"] = "step", round(r) if r >= 0.9 and abs(r - round(r)) < 0.1 * round(r) else r
     elif train_len:
         out["per"], out["opt_per_sched"] = "epoch", train_len  # stepped at most once in the baseline: per epoch
     sched_total, src = total_steps(sched)

@@ -74,18 +74,24 @@ OVERFIT_MIN_STEPS = 20
 SCHED_HORIZON = 200_000
 
 # Memory slope: fitted from step MEM_SKIP_STEPS on (first steps allocate optimizer state, workers,
-# caches). Judged only with a good linear fit and a real growth over the window. provisional
+# caches). Judged only with a good linear fit and a real growth over the window.
+# Calibrated 2026-12-19: healthy max growth 30.1 MB at R^2 0.45 (cnn_cached_dataset: a cache filled in
+# its first epoch), healthy max R^2 0.995 at 0.14 MB; broken min 156 MB at R^2 0.9998 (broken_memory_leak).
 MEM_SKIP_STEPS = 10
 MEM_FIT_R2 = 0.9
 MEM_MIN_GROWTH = 32 * 2**20
 MEM_WARN_HOURS = 12  # total unknown: warn when memory runs out sooner than this
 
-# GradScaler: the scale halves on every overflow; early halvings are its normal calibration. provisional
+# GradScaler: the scale halves on every overflow; early halvings are its normal calibration, and a scale
+# that grows back as often as it halves is not falling. Calibrated 2026-12-19: healthy max 0 drops after
+# step 10 (healthy_amp_settles, amp_scaler_oscillates); broken min 11 (broken_scaler_falling).
 SCALER_SKIP_STEPS = 10
 SCALER_MIN_DROPS = 3
 SCALER_MIN_SCALE = 1.0
 
-# float16 activations: max |value| on the sampled steps against the largest float16. provisional
+# float16 activations: max |value| on the sampled steps against the largest float16. Calibrated
+# 2026-12-19: no healthy script produces float16 on CPU; broken min 27584 (broken_fp16_activation), so
+# FP16_NEAR stays at the design value (a quarter of the range, two halvings of headroom).
 FP16_LIMIT = 65504
 FP16_NEAR = 0.25
 
@@ -102,7 +108,9 @@ WORK_AT_RISK_MAX_S = 3600
 
 # LR margin: LR_NORMAL_STEPS steps of the user's schedule, a LR_RAMP_STEPS-step linear ramp to
 # mult x peak, LR_HOLD_STEPS steps there. Diverged: a non-finite loss, or the median of the last 10
-# held losses above LR_DIVERGE_RATIO x the median of the last 5 normal ones. provisional
+# held losses above LR_DIVERGE_RATIO x the median of the last 5 normal ones. Calibrated 2026-12-19:
+# healthy max ratio 1.41 (healthy_warmup at 0.25x), 1.29 at 1x, 1.12 at 2x; broken min 2.2e29
+# (broken_lr_peak at 1x).
 LR_MULTS = (0.25, 1.0, 2.0)
 LR_NORMAL_STEPS = 10
 LR_RAMP_STEPS = 20

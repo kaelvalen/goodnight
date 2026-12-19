@@ -208,6 +208,10 @@ def test_scaler_judgement():
     assert "GradScaler scale fell from 65536 to 4096 after step 10: fp16 values overflow more and more" in f.evidence
     [f] = analyze_baseline(with_measures(timed(50, 0.1), scaler=series(set(range(1, 18)))))
     assert f.id == "scaler_falling"
+    # a short growth interval: the scale doubles, overflows once and halves, again and again; it does not fall
+    wave = [[i, 65536.0 * (2 if i % 8 == 7 else 1), 65536.0 * (2 if i % 8 == 6 else 1)] for i in range(50)]
+    assert sum(r[2] < r[1] for r in wave if r[0] >= 10) >= 5
+    assert analyze_baseline(with_measures(timed(50, 0.1), scaler=wave)) == []
 
 
 def test_fp16_judgement():

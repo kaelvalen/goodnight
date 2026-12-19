@@ -258,7 +258,9 @@ def _scaler(m: dict) -> list[Finding]:
         return []
     drops = sum(1 for r in late if r[2] < r[1])
     final = late[-1][2]
-    if drops < T.SCALER_MIN_DROPS and final >= T.SCALER_MIN_SCALE:
+    # few drops, or a scale that grows back as often as it halves (short growth interval): it ends within one
+    # halving of where it started
+    if final >= T.SCALER_MIN_SCALE and (drops < T.SCALER_MIN_DROPS or 2 * final >= late[0][1]):
         return []
     return [Finding("WARN", "scaler_falling", "The GradScaler scale keeps falling",
                     (f"GradScaler scale fell from {late[0][1]:g} to {final:g} after step {T.SCALER_SKIP_STEPS}: "

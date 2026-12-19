@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 from goodnight import thresholds as T  # noqa: E402
+from goodnight.trends import fit_line  # noqa: E402
 
 SCRIPTS = sorted(ROOT.glob("tests/scripts/healthy_*.py")) + sorted(ROOT.glob("tests/scripts/broken_*.py")) \
     + sorted(ROOT.glob("tools/calibration_extra/*.py"))
@@ -58,6 +59,28 @@ def metrics(rep: dict) -> dict:
     of = p.get("overfit", {}).get("overfit")
     if of and of["start"] > 0 and not p["overfit"].get("lr_rising"):
         out["overfit_ratio"] = of["end"] / of["start"]
+    mem = b.get("memory") or {}
+    series = [r for r in mem.get("series") or [] if r[0] >= T.MEM_SKIP_STEPS]
+    if len(series) >= 3:
+        slope, _, r2 = fit_line([r[0] for r in series], [r[1] for r in series])
+        out["mem_growth_mb"] = (series[-1][1] - series[0][1]) / 2**20
+        out["mem_r2"] = r2
+        out["mem_slope_mb"] = slope / 2**20
+    late = [r for r in b.get("scaler") or [] if r[0] >= T.SCALER_SKIP_STEPS]
+    if late:
+        out["scaler_drops"] = sum(1 for r in late if r[2] < r[1])
+    if b.get("fp16_max"):
+        out["fp16_max"] = max(r["max"] for r in b["fp16_max"])
+    for key, m in p.items():
+        for br in (m.get("branches") or []) if key.startswith("lr_margin") else []:
+            held = [x for x in br["losses"][T.LR_RAMP_STEPS:] if x is not None and math.isfinite(x)][-10:]
+            if br["pre_loss"] and held:
+                out[f"margin_ratio_{br['mult']:g}x"] = sorted(held)[len(held) // 2] / br["pre_loss"]
+    gated = [f for f in rep["findings"] if f["id"] == "step_gated"]
+    if gated:
+        out["step_gated"] = len(gated[0]["evidence"])
+    if (rep.get("forecast") or {}).get("eta_s"):
+        out["eta_h"] = rep["forecast"]["eta_s"] / 3600
     out["findings"] = [f"{f['level']}:{f['id']}" for f in rep["findings"] if f["level"] != "UNSEEN"]
     return out
 

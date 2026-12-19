@@ -5,6 +5,7 @@ import pytest
 from conftest import SCRIPTS, run_goodnight
 
 HEALTHY = sorted(p.name for p in SCRIPTS.glob("healthy_*.py"))
+EXTRA = sorted((SCRIPTS.parent.parent / "tools" / "calibration_extra").glob("*.py"))
 BROKEN = sorted(p.name for p in SCRIPTS.glob("broken_*.py"))
 
 
@@ -22,3 +23,13 @@ def test_broken_is_caught(script, name):
     expect = (SCRIPTS / name).read_text().splitlines()[0].removeprefix("# expect:").strip()
     proc, rep = run_goodnight(str(script(name)))
     assert expect in [f["id"] for f in rep["findings"]], proc.stdout  # step_gated is UNSEEN
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("path", EXTRA, ids=lambda p: p.name)
+def test_calibration_extra_is_quiet(tmp_path, path):
+    import shutil
+    shutil.copy(path, tmp_path / path.name)
+    proc, rep = run_goodnight(str(tmp_path / path.name))
+    loud = [f for f in rep["findings"] if f["level"] in ("FAIL", "WARN")]
+    assert proc.returncode == 0 and not loud, proc.stdout

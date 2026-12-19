@@ -80,3 +80,20 @@ def test_sequential_is_one_schedule():
         tap.remove()
     d = describe(tap, opt_steps=5, train_len=None, cli_total=None)
     assert d["kind"] == "SequentialLR" and d["sched_steps"] == 5 and d["total"] == 100 and d["peak_at"] == 10
+
+
+def test_schedule_per_short_epoch():
+    """Epochs shorter than the baseline (NCAMGP: 16 batches, T_max=epochs): stepped 3 times in 50 steps."""
+    tap = SchedulerTap()
+    tap.install()
+    try:
+        opt = opt2()
+        sched = S.CosineAnnealingLR(opt, T_max=90)
+        for i in range(1, 51):
+            opt.step()
+            if i % 16 == 0:
+                sched.step()
+    finally:
+        tap.remove()
+    d = describe(tap, opt_steps=50, train_len=16, cli_total=None)
+    assert (d["per"], d["opt_per_sched"], d["total"], d["peak_at"]) == ("epoch", 16, 1440, 48)

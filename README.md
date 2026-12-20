@@ -15,6 +15,10 @@ The last line of the report is either `Safe to sleep.` or `Don't go to bed yet.`
 
 This is one of the six scripts in `goodnight demo`: an input that grows every step, fed through a hand-written softmax.
 
+![goodnight running unbounded_exp.py and printing its report](https://raw.githubusercontent.com/kaelvalen/goodnight/main/docs/demo.gif)
+
+The same report as text:
+
 ```
 goodnight: unbounded_exp.py
 
@@ -103,7 +107,7 @@ ignore = [{ id = "clamp_saturates", where = "model.py:88", reason = "a hard limi
 
 ## What it does not see
 
-goodnight runs on one process and one device. It does not support DDP, FSDP, `torchrun` or `accelerate launch`, nor JAX or TensorFlow. It cannot force code that only runs after a condition in your loop becomes true; it lists that code instead. It cannot know whether your training matches how the model will be served. A probe of a few minutes measures trends; a slope that only bends after hours is out of its reach. Each report says which of its checks did not apply to your script.
+goodnight runs on one process and one device, and it has been tested on CPU and CUDA; Apple's MPS backend is untested. It does not support DDP, FSDP, `torchrun` or `accelerate launch`, nor JAX or TensorFlow. It cannot force code that only runs after a condition in your loop becomes true; it lists that code instead. It cannot know whether your training matches how the model will be served. A probe of a few minutes measures trends; a slope that only bends after hours is out of its reach. Each report says which of its checks did not apply to your script.
 
 ## For coding agents
 

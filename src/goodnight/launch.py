@@ -18,8 +18,13 @@ def run_probe(spec: dict, timeout_s: float) -> dict:
     spec_path.write_text(json.dumps(spec))
     result_path = Path(spec["result"])
     log_path = tmpdir / f"{probe}.log"
-    # goodnight on the path of the project's interpreter, which need not have it installed
-    path = os.pathsep.join(p for p in (str(Path(__file__).resolve().parent.parent), os.environ.get("PYTHONPATH")) if p)
+    # goodnight on the path of the project's interpreter, which need not have it installed; only goodnight:
+    # its parent folder is a whole site-packages when goodnight is a tool install (pipx, uv tool), torch included
+    only = tmpdir / "pythonpath"
+    if not (only / "goodnight").exists():
+        only.mkdir(exist_ok=True)
+        (only / "goodnight").symlink_to(Path(__file__).resolve().parent, target_is_directory=True)
+    path = os.pathsep.join(p for p in (str(only), os.environ.get("PYTHONPATH")) if p)
     env = os.environ | {"WANDB_MODE": "disabled", "GOODNIGHT_PROBE": probe, "PYTHONDONTWRITEBYTECODE": "1",
                         "PYTHONPATH": path} | spec.get("env", {})
     with open(log_path, "wb") as log:

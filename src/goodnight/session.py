@@ -361,7 +361,9 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
                    "startup_s": base.get("startup_s"), "probes": ran}
         if target.python and os.path.abspath(target.python) != os.path.abspath(sys.executable):  # a venv is its path
             checked["python"] = target.python
-        findings, silenced, refused = apply_config(findings, rules)
+        findings, silenced, refused = apply_config(
+            findings, rules, config_path.parent if config_path else None,
+            target.script.resolve().parent if target.script else target.cwd.resolve())
         return Report(target.label(), findings, protected, error, checked,
                       {res.get("key", res["probe"]): res.get("measures") or {} for res in results}, fc,
                       silenced, refused, _shown(config_path))

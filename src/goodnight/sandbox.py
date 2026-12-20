@@ -187,7 +187,7 @@ def install(policy: Policy, log: SideEffectLog) -> None:
         # checkpoints written as bytes (Lightning: torch.save into a buffer, then a file) are saves too
         real = key(path)
         if real.endswith(CHECKPOINT_EXTS) and not any(s["real"] == real for s in log.saves):
-            log.saves.append({"real": real, "target": key(target), "step": log.step(),
+            log.saves.append({"real": real, "target": key(target), "step": log.step(), "sniff": True,
                               "kind": "safetensors" if real.endswith(".safetensors") else "torch"})
 
     def gn_open(file, mode="r", *args, **kwargs):

@@ -45,13 +45,15 @@ def check(model, loader, loss_fn, optimizer, steps: int | None = None):
     checks that script and returns the Report; under goodnight it is the loop the probes watch."""
     if HOOKS is None:
         from .cli import parse_budget
-        from .report import render_text, write_files
+        from .report import exit_code, render_text, write_files
         from .session import Target, run_session
         script = Path(sys.argv[0]).resolve()
         report = run_session(Target(script, None, sys.argv[1:], Path.cwd(), steps),
                              parse_budget(os.environ.get("GOODNIGHT_BUDGET", "8m")))
         print(render_text(report), end="")
         write_files(report, script.parent)
+        if exit_code(report):  # a FAIL, or goodnight could not check: the long run after this call must not start
+            raise SystemExit(exit_code(report))
         return report
     device = next(model.parameters()).device
     done = 0

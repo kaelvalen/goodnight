@@ -369,3 +369,27 @@ def test_silenced_warning(script):
     proc, rep = run_goodnight(str(s))
     assert not [f for f in rep["findings"] if f["id"] == "leak"] and [f["id"] for f in rep["silenced"]] == ["leak"]
     assert "Silenced by goodnight.toml: 1 (leak)" in proc.stdout, proc.stdout
+
+
+def test_installed_tool_env_does_not_leak_into_probes(script, tmp_path):
+    """goodnight installed in its own environment (uv tool, pipx) with a torch of its own: the probes must
+    import only goodnight from there, and the project's torch."""
+    import shutil as sh
+    tool = tmp_path / "toolenv-site"
+    sh.copytree(Path(__file__).parent.parent / "src/goodnight", tool / "goodnight")
+    (tool / "torch").mkdir()
+    (tool / "torch/__init__.py").write_text("raise ImportError('the tool environment torch')\n")
+    s = script("healthy_custom_batch.py")
+    code = (f"import sys; sys.path.insert(0, {str(tool)!r}); from goodnight.cli import main; "
+            f"sys.exit(main(['--budget', '90s', '--python', sys.executable, {str(s)!r}]))")
+    proc = subprocess.run([sys.executable, "-c", code], cwd=s.parent, capture_output=True, text=True, timeout=300,
+                          env=os.environ | {"CUDA_VISIBLE_DEVICES": ""})
+    assert proc.returncode == 0 and "tool environment torch" not in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_check_api_stops_the_script_on_a_fail(script):
+    s = script("nan_check_api.py")
+    env = os.environ | {"CUDA_VISIBLE_DEVICES": "", "GOODNIGHT_BUDGET": "90s"}
+    proc = subprocess.run([sys.executable, s.name], cwd=s.parent, env=env, capture_output=True, text=True, timeout=600)
+    assert proc.returncode == 1 and "Don't go to bed yet." in proc.stdout, proc.stdout + proc.stderr
+    assert "THE LONG RUN STARTS" not in proc.stdout

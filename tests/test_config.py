@@ -53,3 +53,10 @@ def test_bad_config_exits_2(tmp_path):
                           text=True, timeout=120)
     assert proc.returncode == 2 and "goodnight.toml" in proc.stdout + proc.stderr, proc.stdout + proc.stderr
     assert "never runs" not in proc.stdout
+
+
+def test_where_from_the_project_root(tmp_path):
+    w = Finding("WARN", "clamp_saturates", "a", where="clamp_grad.py:14")  # relative to the script's folder
+    rule = {"id": "clamp_saturates", "where": "src/clamp_grad.py:14"}  # relative to pyproject.toml
+    assert config.apply([w], [rule], tmp_path, tmp_path / "src")[1] == [w]
+    assert config.apply([w], [{"id": "clamp_saturates", "where": "other/clamp_grad.py:14"}], tmp_path, tmp_path / "src")[1] == []

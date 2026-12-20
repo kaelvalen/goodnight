@@ -35,6 +35,9 @@ def find(target, cli_python: str | None) -> tuple[str, str]:
         py = _venv_python(folder)
         if py:
             return py, ".venv next to the script"
+    conda = os.environ.get("CONDA_PREFIX")  # an active conda env, with goodnight installed elsewhere (pipx, uv tool)
+    if conda and (Path(conda) / "bin" / "python").exists() and Path(conda).resolve() != Path(sys.prefix).resolve():
+        return str(Path(conda) / "bin" / "python"), "CONDA_PREFIX"
     return sys.executable, OWN
 
 

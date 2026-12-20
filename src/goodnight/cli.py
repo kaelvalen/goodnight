@@ -20,7 +20,7 @@ to go to sleep. Everything after SCRIPT (or -m MODULE) is passed to your script 
   --budget TIME      time for all probes: 90s, 8m, 1h (default 8m)
   --steps N          optimizer steps of the full run, when your scheduler does not say (for the ETA)
   --from-checkpoint PATH  test the learning-rate margin from these weights instead of fresh ones
-  --python PATH      the Python that runs your script (default: an active or nearby .venv, else goodnight's)
+  --python PATH      the Python that runs your script (default: an active or nearby .venv, an active conda env, else goodnight's)
   --report-dir DIR   where goodnight-report.md/.json go (default: the script's directory)
 """
 

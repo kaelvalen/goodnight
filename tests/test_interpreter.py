@@ -36,6 +36,12 @@ def test_find_order(tmp_path, monkeypatch):
     bare = Target(tmp_path / "bare/train.py", None, [], tmp_path / "bare")
     (tmp_path / "bare").mkdir()
     assert find(bare, None) == (sys.executable, "goodnight's own")
+    conda = tmp_path / "conda/envs/ml"
+    (conda / "bin").mkdir(parents=True)
+    (conda / "bin/python").write_text("")
+    monkeypatch.setenv("CONDA_PREFIX", str(conda))
+    assert find(bare, None) == (str(conda / "bin/python"), "CONDA_PREFIX")
+    assert find(target, None) == (venv, ".venv next to the script")  # a project's own .venv still comes first
 
 
 def test_check_errors(tmp_path):

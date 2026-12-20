@@ -1,3 +1,4 @@
+import torch
 from conftest import spec_for
 
 from goodnight.launch import run_probe
@@ -51,3 +52,15 @@ def test_grad_scaler_loss_is_unscaled(script, tmp_path):
     recorded = [s["loss"] for s in r["steps"]]
     assert len(recorded) == 50
     assert all(abs(a - b) <= 1e-4 * abs(b) for a, b in zip(recorded, printed))
+
+
+def test_roundtrip_skips_files_that_are_not_checkpoints(tmp_path):
+    from goodnight.runner import _roundtrips
+    data = tmp_path / "train.bin"
+    data.write_bytes(bytes(4096))  # np.arange(...).tofile(): raw tokens, not a checkpoint
+    model = torch.nn.Linear(2, 2)
+    ck = tmp_path / "model.pt"
+    torch.save(model.state_dict(), ck)
+    saves = [{"real": str(p), "target": str(p), "kind": "torch", "step": 0, "sniff": True} for p in (data, ck)]
+    rows = _roundtrips(saves, [model])
+    assert [r["path"] for r in rows] == [str(ck)] and rows[0]["ok"], rows

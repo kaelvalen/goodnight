@@ -69,8 +69,20 @@ def _measures(rec: Recorder, loader: LoaderTap, losses: LossTap) -> dict:
     return m
 
 
+def _is_checkpoint(path: str) -> bool:
+    """A file named like a checkpoint but written as bytes may be data (np.tofile's train.bin): torch zip,
+    pickle and safetensors headers only."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(9)
+    except OSError:
+        return False
+    return head[:4] == b"PK\x03\x04" or head[:1] == b"\x80" or head[8:9] == b"{"
+
+
 def _roundtrips(saves: list[dict], roots, main=None) -> list[dict]:
     last: dict[str, dict] = {}
+    saves = [s for s in saves if not s.get("sniff") or _is_checkpoint(s["target"])]
     for s in saves:
         last.pop(s["real"], None)
         last[s["real"]] = s  # latest write of each path, in order

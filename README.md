@@ -86,15 +86,15 @@ import goodnight
 x, y = goodnight.batch(x, y)  # the last argument is the target
 ```
 
-A loop that fits no pattern can hand goodnight the pieces, and running the file with plain `python` then checks it:
+A loop that fits no pattern can hand goodnight the pieces. Running the file with plain `python` then checks it, and on a FAIL the script stops at that line with exit code 1, so the long run after the call never starts:
 
 ```python
 goodnight.check(model, loader, loss_fn, optimizer, steps=20_000)
 ```
 
-goodnight uses your project's interpreter: an active virtualenv, or a `.venv` next to the script, or the one you name with `--python`. While it runs, your files are safe. Writes go to a temporary copy, deletes of files that existed before are skipped, uploads to the Hugging Face Hub are blocked, and a snapshot of the folder taken before and after checks that nothing changed.
+goodnight uses your project's interpreter: an active virtualenv, a `.venv` next to the script, an active conda environment, or the one you name with `--python`. While it runs, your files are safe. Writes go to a temporary copy, deletes of files that existed before are skipped, uploads to the Hugging Face Hub are blocked, and a snapshot of the folder taken before and after checks that nothing changed.
 
-When a warning is deliberate, silence it in `pyproject.toml` or `goodnight.toml`. A rule with `where` matches only findings that show an `at file:line` location. FAIL findings cannot be silenced.
+When a warning is deliberate, silence it in `pyproject.toml` or `goodnight.toml`. A rule with `where` matches only findings that show an `at file:line` location; write the path from the folder of the file that holds the rule. FAIL findings cannot be silenced.
 
 ```toml
 [tool.goodnight]

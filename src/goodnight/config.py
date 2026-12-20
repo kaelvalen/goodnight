@@ -35,22 +35,29 @@ def load(start: Path) -> tuple[list[dict], Path | None]:
     return [], None
 
 
-def _at(where: str | None, rule_where: str | None) -> bool:
+def _at(where: str | None, rule_where: str | None, config_dir: Path | None, base: Path | None) -> bool:
     if not rule_where:
         return True
     if not where:
         return False
     if ":" not in rule_where.rsplit("/", 1)[-1]:  # no line in the rule: compare files only
         where = where.split(":", 1)[0]
-    return where == rule_where or where.endswith("/" + rule_where)
+    if where == rule_where or where.endswith("/" + rule_where):
+        return True
+    if config_dir is None or base is None:
+        return False
+    # the rule is written from the config file's folder, the finding's location from the script's folder
+    (wf, _, wl), (rf, _, rl) = where.partition(":"), rule_where.partition(":")
+    return wl == rl and (base / wf).resolve() == (config_dir / rf).resolve()
 
 
-def apply(findings: list[Finding], rules: list[dict]) -> tuple[list[Finding], list[Finding], list[dict]]:
+def apply(findings: list[Finding], rules: list[dict], config_dir: Path | None = None,
+          base: Path | None = None) -> tuple[list[Finding], list[Finding], list[dict]]:
     """(kept, silenced, refused). FAIL findings are facts and are never silenced: a rule that names one is refused."""
     fail_ids = {f.id for f in findings if f.level == "FAIL"}
     refused = [r for r in rules if r["id"] in fail_ids]
     kept, silenced = [], []
     for f in findings:
-        hit = f.level != "FAIL" and any(r["id"] == f.id and _at(f.where, r.get("where")) for r in rules)
+        hit = f.level != "FAIL" and any(r["id"] == f.id and _at(f.where, r.get("where"), config_dir, base) for r in rules)
         (silenced if hit else kept).append(f)
     return kept, silenced, refused

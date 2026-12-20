@@ -36,7 +36,7 @@ Reports are also written next to the script: `goodnight-report.md` and `goodnigh
 - `--budget 8m`: time for all probes (default 8 minutes). Give more when the script's startup is slow.
 - `--steps N`: optimizer steps of the full run, when the scheduler does not say. Gives the ETA and how much work a crash would lose.
 - `--from-checkpoint PATH`: test the learning-rate margin from these weights instead of fresh ones, when warmup is what makes the peak safe.
-- `--python PATH`: the interpreter that runs the script. By default goodnight uses the active virtualenv or a `.venv` near the script.
+- `--python PATH`: the interpreter that runs the script. By default goodnight uses the active virtualenv, a `.venv` near the script, or the active conda environment.
 
 ## Loops goodnight cannot see
 

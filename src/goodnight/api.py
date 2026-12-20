@@ -4,8 +4,6 @@ import os
 import sys
 from pathlib import Path
 
-import torch
-
 
 class ProbeHooks:
     """Set by the probe runner while the user's script runs under goodnight."""
@@ -18,6 +16,7 @@ class ProbeHooks:
         self.used = False
 
     def batch(self, args: tuple) -> tuple:
+        import torch  # here, not at the top: goodnight's own process imports this module and never needs torch
         self.used = True
         if self.repeat:
             if self.first is None:

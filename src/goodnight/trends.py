@@ -2,7 +2,6 @@
 
 import os
 
-import torch
 
 _PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 
@@ -29,6 +28,7 @@ def rss_bytes() -> int | None:
 
 
 def memory_now() -> tuple[str, int | None]:
+    import torch  # only probes measure memory; goodnight's own process does not load torch
     if torch.cuda.is_initialized():
         return "cuda", torch.cuda.memory_allocated()
     return "rss", rss_bytes()
@@ -37,6 +37,7 @@ def memory_now() -> tuple[str, int | None]:
 def memory_limit(kind: str, used: int | None) -> int | None:
     """Bytes the series can grow to: the GPU's memory, or what the OS had available plus what we hold."""
     if kind == "cuda":
+        import torch
         return torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
     try:
         with open("/proc/meminfo", "rb") as f:

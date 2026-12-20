@@ -12,6 +12,7 @@ from .session import Target, run_session
 
 USAGE = """usage: goodnight [--budget 8m] [--steps N] [--from-checkpoint PATH] [--python PATH] [--report-dir DIR] (SCRIPT | -m MODULE) [ARGS...]
        goodnight demo     six broken scripts, and what goodnight finds in each
+       goodnight --version
 
 Runs your training script for a few minutes before the long run and tells you whether it is safe
 to go to sleep. Everything after SCRIPT (or -m MODULE) is passed to your script unchanged.
@@ -77,6 +78,10 @@ def _parse(argv: list[str]) -> tuple[Target, int, Path | None]:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args == ["--version"]:
+        from . import __version__
+        print(f"goodnight {__version__}")
+        return 0
     if args == ["demo"]:
         from .demo import run
         return run()

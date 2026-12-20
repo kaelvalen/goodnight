@@ -1,0 +1,8 @@
+{
+  "name": "goodnight",
+  "description": "Pre-run checks for long PyTorch training runs",
+  "owner": { "name": "Kael Valen" },
+  "plugins": [
+    { "name": "goodnight", "source": "./", "description": "Before a long PyTorch run, run the real script for a few minutes and find out whether it is safe to go to sleep." }
+  ]
+}

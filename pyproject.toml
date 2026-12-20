@@ -6,6 +6,22 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 dependencies = ["torch>=2.1"]
+keywords = ["pytorch", "training", "deep-learning", "debugging", "machine-learning"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.urls]
+Homepage = "https://github.com/kaelvalen/goodnight"
+Issues = "https://github.com/kaelvalen/goodnight/issues"
 
 [project.scripts]
 goodnight = "goodnight.cli:main"

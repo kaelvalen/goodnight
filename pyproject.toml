@@ -25,5 +25,5 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not slow'"
-markers = ["slow: runs every corpus script end to end (release gate)"]
+addopts = "-m 'not slow and not gpu'"
+markers = ["slow: runs every corpus script end to end (release gate)", "gpu: needs a CUDA device (pytest -m gpu)"]

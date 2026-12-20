@@ -57,3 +57,13 @@ def run_goodnight(*args: str):
                           capture_output=True, text=True, timeout=300)
     report = script.parent / "goodnight-report.json"
     return proc, (json.loads(report.read_text()) if report.exists() else None)
+
+
+def pytest_collection_modifyitems(config, items):
+    import torch
+    if torch.cuda.is_available():
+        return
+    skip = pytest.mark.skip(reason="needs a CUDA device")
+    for item in items:
+        if "gpu" in item.keywords:
+            item.add_marker(skip)

@@ -112,7 +112,9 @@ class SnapshotDriver(MarginDriver):
             rng["cuda"] = torch.cuda.get_rng_state_all()
         if "numpy" in sys.modules:
             rng["numpy"] = sys.modules["numpy"].random.get_state()
-        self._snap = {"opt": optimizer, "opt_state": _clone(optimizer.state_dict()),
+        sd = optimizer.state_dict()
+        # state to the CPU (it can be large); param_groups stay where they are: a capturable Adam's tensor LR lives on the GPU
+        self._snap = {"opt": optimizer, "opt_state": {"state": _clone(sd["state"]), "param_groups": copy.deepcopy(sd["param_groups"])},
                       "models": [(m, _clone(m.state_dict())) for m in models],
                       "scheds": [(s, copy.deepcopy(s.state_dict())) for s in scheds],
                       "scalers": [(s, copy.deepcopy(s.state_dict())) for s in scalers], "rng": rng}
@@ -122,7 +124,8 @@ class SnapshotDriver(MarginDriver):
         for m, sd in snap["models"]:
             m.load_state_dict(sd)
         # fresh copies every time: load_state_dict may keep the tensors it is given, and the next branch needs them
-        snap["opt"].load_state_dict(_clone(snap["opt_state"]))  # moves the state back to its parameters' device
+        snap["opt"].load_state_dict({"state": _clone(snap["opt_state"]["state"]),  # moved back to the parameters' device
+                                     "param_groups": copy.deepcopy(snap["opt_state"]["param_groups"])})
         for s, sd in snap["scheds"]:
             s.load_state_dict(copy.deepcopy(sd))
         for s, sd in snap["scalers"]:

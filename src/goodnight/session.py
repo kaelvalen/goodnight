@@ -124,7 +124,10 @@ def _with_origin(f: Finding, m: dict) -> Finding:
 
 
 def _same_crash(a: Finding, b: Finding) -> bool:
-    return a.id == b.id == "crash" and a.where == b.where and a.title.split(": ", 1)[-1] == b.title.split(": ", 1)[-1]
+    # the same error type at the same line; messages differ between probes (shapes, epoch numbers)
+    def kind(f: Finding) -> str:
+        return f.title.split(": ", 2)[1] if f.title.count(": ") >= 2 else f.title
+    return a.id == b.id == "crash" and a.where == b.where and kind(a) == kind(b)
 
 
 def _free_bytes(path: str) -> int | None:
@@ -225,7 +228,7 @@ def _margin(target: Target, base: dict, tmpdir: Path, t0: float, budget_s: float
         out.append(Finding("UNSEEN", "lr_margin_incomplete",
                            f"LR margin: not finished at {missing} (the probe stopped before its last step)",
                            ("give goodnight more time with --budget",)))
-    return margin_findings(branches, schedule) + out, None
+    return margin_findings(branches, schedule, bool(target.from_checkpoint)) + out, None
 
 
 def _step_gated(results: list[dict], target: Target) -> list[Finding]:
@@ -235,6 +238,9 @@ def _step_gated(results: list[dict], target: Target) -> list[Finding]:
             mine = counts.setdefault(path, {})
             for line, n in lines.items():
                 mine[int(line)] = mine.get(int(line), 0) + n
+    if results and all((res.get("measures") or {}).get("coverage_unavailable") for res in results):
+        return [Finding("UNSEEN", "coverage_unavailable",
+                        "Code that never ran: not checked, another tool (coverage.py or a debugger) holds Python's line monitoring")]
     items = step_gated(counts)
     measured = [res.get("measures") or {} for res in results if (res.get("measures") or {}).get("coverage") is not None]
     if not items and measured and all(m.get("coverage_stopped") for m in measured):
@@ -251,10 +257,8 @@ def _step_gated(results: list[dict], target: Target) -> list[Finding]:
             return p
 
     first = items[0]
-    return [Finding("UNSEEN", "step_gated",
-                    f"Code that never ran in {first['hits']} iterations: {rel(first['file'])}:{first['line']} {first['test']}",
-                    tuple(f"{rel(i['file'])}:{i['line']} {i['test']} never ran in {i['hits']} iterations, not tested"
-                          for i in items[:T.COVERAGE_MAX_LISTED])
+    return [Finding("UNSEEN", "step_gated", f"Code that never ran in {first['hits']} iterations: {first['test']}",
+                    tuple(f"{rel(i['file'])}:{i['line']} {i['test']} also never ran" for i in items[1:T.COVERAGE_MAX_LISTED])
                     + ((f"and {len(items) - T.COVERAGE_MAX_LISTED} more",) if len(items) > T.COVERAGE_MAX_LISTED else ()),
                     f"{rel(first['file'])}:{first['line']}")]
 
@@ -323,7 +327,8 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
             error = error or error_margin
         findings += _step_gated(results, target)
         fc, dsk = _forecast(base, results)
-        findings += judge(fc, dsk)
+        if not crashed:  # a run that crashes has no length, and nothing at risk to lose
+            findings += judge(fc, dsk)
         if skipped_crash:
             findings.append(Finding("UNSEEN", "probes_skipped", "Other probes were not run because the baseline crashed",
                                     tuple(skipped_crash)))

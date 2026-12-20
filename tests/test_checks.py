@@ -239,3 +239,34 @@ def test_memory_within_one_epoch_is_a_warning():
     assert (f.level, f.id) == ("WARN", "memory_grows")
     [f] = analyze_baseline(with_measures(timed(50, 1.2), memory=mem, schedule=known, train_len=3900))
     assert (f.level, f.id) == ("FAIL", "memory_runs_out")  # runs out inside the first epoch: certain
+
+
+def test_timeout_names_the_probe_and_no_checkpoint_line():
+    from goodnight.checks import analyze
+    [f] = analyze({"probe": "short_epoch", "status": "timeout", "steps": [{"i": 0}] * 7, "measures": {}})
+    assert (f.id, f.title) == ("probe_timeout", "The short epoch probe ran out of time after 7 steps; later steps were not checked")
+    [f] = [g for g in analyze_baseline({"status": "timeout", "steps": [], "measures": {}}) if g.id == "probe_timeout"]
+    assert f.title.startswith("The baseline probe ran out of time")
+
+
+def test_input_named_input_is_not_doubled():
+    from goodnight.checks import _leak
+    [f] = _leak({"leak": [{"arg": "input", "channel": 3, "r2": 1.0}]})
+    assert f.title == "Input channel 3 copies the target"
+
+
+def test_same_crash_by_type_and_place():
+    from goodnight.findings import Finding
+    from goodnight.session import _same_crash
+    a = Finding("FAIL", "crash", "The script crashed: RuntimeError: shape [4, 3] is invalid", (), "train.py:9")
+    b = Finding("FAIL", "crash", "The script crashed at the end of an epoch: RuntimeError: shape [2, 3] is invalid", (), "train.py:9")
+    assert _same_crash(a, b) and not _same_crash(a, Finding("FAIL", "crash", a.title, (), "train.py:10"))
+
+
+def test_checkpoint_path_shown_from_the_working_folder(tmp_path, monkeypatch):
+    from goodnight.checks import analyze
+    monkeypatch.chdir(tmp_path)
+    row = {"path": str(tmp_path / "ckpt/last.pt"), "ok": False, "error": "EOFError"}
+    [f] = [g for g in analyze({"probe": "short_epoch", "status": "done", "steps": [], "measures": {"roundtrip": [row]}})
+           if g.id == "ckpt_unreadable"]
+    assert f.title == "Checkpoint ckpt/last.pt does not load back: EOFError"

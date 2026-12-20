@@ -137,3 +137,9 @@ def test_recorder_stops_a_stalled_scaler():
                 scaler.step(opt)
                 scaler.update()
     assert rec.stalled and rec.steps == []
+
+
+def test_inconclusive_hint_knows_the_checkpoint():
+    [f] = margin_findings([branch(0.25, True)], {"kind": "LambdaLR", "peak": [0.3], "peak_at": 2000}, from_checkpoint=True)
+    assert "even a quarter of the peak learning rate diverged from the checkpoint's weights" in f.title
+    assert not any("--from-checkpoint" in e for e in f.evidence)

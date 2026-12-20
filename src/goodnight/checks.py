@@ -1,6 +1,7 @@
 """Turn a baseline probe result into findings. Only facts here: every FAIL is something that happened."""
 
 import math
+import os
 from collections import defaultdict
 
 from . import thresholds as T
@@ -8,6 +9,14 @@ from .findings import Finding, duration
 from .trends import fit_line
 
 MIN_RECORDS_FOR_DEAD = 3
+PROBE_NAMES = {"baseline": "baseline", "short_epoch": "short epoch", "overfit": "overfit one batch",
+               "nan_origin": "NaN origin", "eager": "clamp check without torch.compile", "lr_margin": "LR margin"}
+
+
+def _shown(path: str) -> str:
+    """A path as the user would type it: relative to the folder goodnight runs in, when it is inside it."""
+    rel = os.path.relpath(path)
+    return path if rel.startswith("..") else rel
 
 
 def _finite(x) -> bool:
@@ -17,8 +26,9 @@ def _finite(x) -> bool:
 def _crash(result: dict) -> list[Finding]:
     status, error = result["status"], result.get("error")
     if status == "timeout":
+        name = PROBE_NAMES.get(result.get("probe", "baseline"), result.get("probe"))
         return [Finding("UNSEEN", "probe_timeout",
-                        f"The baseline ran out of time after {len(result['steps'])} steps; later steps were not checked")]
+                        f"The {name} probe ran out of time after {len(result['steps'])} steps; later steps were not checked")]
     if error and error.get("during_stop"):
         return [Finding("UNSEEN", "cleanup_raised",
                         f"The script's cleanup code raised after goodnight stopped it: {error['type']}: {error['message']}",
@@ -163,8 +173,9 @@ def _leak(m: dict) -> list[Finding]:
     out = []
     for arg, rs in by_arg.items():
         chans = ", ".join(str(r["channel"]) for r in rs[:8]) + (", ..." if len(rs) > 8 else "")
-        title = (f"Input {arg} channel {chans} copies the target" if len(rs) == 1
-                 else f"Input {arg} channels {chans} copy the target")
+        name = "Input" if arg == "input" else f"Input {arg}"
+        title = (f"{name} channel {chans} copies the target" if len(rs) == 1
+                 else f"{name} channels {chans} copy the target")
         out.append(Finding("WARN", "leak", title,
                            tuple(f"a linear map from channel {r['channel']} alone fits the target (R^2 = {r['r2']:.6f})"
                                  for r in rs[:3])
@@ -330,17 +341,17 @@ def _short_epoch(result: dict, m: dict) -> list[Finding]:
         if r.get("skipped"):
             continue
         if not r["ok"]:
-            out.append(Finding("FAIL", "ckpt_unreadable", f"Checkpoint {r['path']} does not load back: {r['error']}"))
+            out.append(Finding("FAIL", "ckpt_unreadable", f"Checkpoint {_shown(r['path'])} does not load back: {r['error']}"))
             continue
         if r["missing"] or r["mismatched"]:
             ev = tuple(f"missing: {k}" for k in r["missing"][:10]) + tuple(r["mismatched"][:10])
             out.append(Finding("FAIL", "ckpt_mismatch",
-                               f"Checkpoint {r['path']} does not match the model ({r['matched']})",
+                               f"Checkpoint {_shown(r['path'])} does not match the model ({r['matched']})",
                                ev + ("loading it with load_state_dict would fail",)))
         if r["full_unpickle"]:
             out.append(Finding("UNSEEN", "ckpt_needs_unpickle",
-                               f"Checkpoint {r['path']} loads only with weights_only=False, so it was checked with full unpickling"))
-    if result["status"] != "crashed":
+                               f"Checkpoint {_shown(r['path'])} loads only with weights_only=False, so it was checked with full unpickling"))
+    if result["status"] not in ("crashed", "timeout"):  # a probe cut short saw too little to say
         if not m.get("roundtrip"):
             out.append(Finding("UNSEEN", "no_checkpoint",
                                f"No checkpoint was saved in {m.get('epochs', 0)} short epochs, so saving and loading back were not tested"))
@@ -373,15 +384,16 @@ def _overfit(result: dict, m: dict) -> list[Finding]:
     return []
 
 
-def margin_findings(branches: list[dict], schedule: dict) -> list[Finding]:
+def margin_findings(branches: list[dict], schedule: dict, from_checkpoint: bool = False) -> list[Finding]:
     """branches: lr_margin results in the order they ran (0.25x, 1x, 2x; it stops after a divergence)."""
     by = {b["mult"]: b for b in branches}
     if by.get(0.25, {}).get("diverged"):
+        weights, hint = (("the checkpoint's weights", "try a checkpoint saved later, after warmup") if from_checkpoint
+                         else ("fresh weights", "try goodnight --from-checkpoint with a later checkpoint"))
         return [Finding("UNSEEN", "lr_margin_inconclusive",
                         "The learning-rate margin is inconclusive: even a quarter of the peak learning rate diverged "
-                        "from fresh weights",
-                        (f"at 0.25x: {by[0.25]['reason']}",
-                         "warmup may be what makes the peak safe; try goodnight --from-checkpoint with a later checkpoint"))]
+                        f"from {weights}",
+                        (f"at 0.25x: {by[0.25]['reason']}", "warmup may be what makes the peak safe; " + hint))]
     scheduled = bool(schedule.get("kind")) and schedule.get("peak")
     if scheduled:
         where = (f"peak learning rate {schedule['peak'][0]:g}, reached at step {schedule['peak_at']}",)

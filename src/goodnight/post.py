@@ -34,13 +34,13 @@ def leak(inputs: dict[str, torch.Tensor], target: torch.Tensor) -> list[dict] | 
     if any(x.shape == target.shape and torch.equal(x, target) for x in inputs.values()):
         return {"skipped": "target is the input"}
     b = target.shape[0]
-    y = target.detach().reshape(b, -1).double()
+    y = target.detach().reshape(b, -1).cpu().double()  # MPS has no float64
     rows = []
     for name, x in inputs.items():
         if x.dim() < 2 or x.shape[0] != b:
             continue
         for c in range(min(x.shape[1], MAX_CHANNELS)):
-            xc = x[:, c].detach().reshape(b, -1).double()
+            xc = x[:, c].detach().reshape(b, -1).cpu().double()
             if xc.shape[1] != y.shape[1] or xc.numel() < LEAK_MIN_ELEMENTS:
                 continue
             r2 = _r2(xc.flatten()[:MAX_ELEMENTS], y.flatten()[:MAX_ELEMENTS])

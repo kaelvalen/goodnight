@@ -34,6 +34,7 @@ def test_crashed_baseline_skips_probes(script):
     s = script("crash_compiled.py")
     rep = run_session(Target(s, None, [], s.parent), budget_s=120)
     assert "Other probes were not run because the baseline crashed" in [f.title for f in rep.findings]
+    assert "run_length_unknown" not in [f.id for f in rep.findings]  # a run that crashes has no length to know
 
 
 def test_backward_origin(script, tmp_path):

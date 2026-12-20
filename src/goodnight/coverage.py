@@ -22,6 +22,7 @@ class LineCounter:
         # an interpreter prefix that holds a root (Python installed with --prefix=$HOME) is not excluded
         self.python = [p for p in _PYTHON if not any(r.startswith(p) for r in self.roots)]
         self.backend = backend or ("monitoring" if hasattr(sys, "monitoring") else "settrace")
+        self.unavailable = False  # every sys.monitoring tool id was taken
         self.counts: dict[str, dict[int, int]] = {}
         self._user: dict[str, bool] = {}
         self._tool: int | None = None
@@ -51,6 +52,7 @@ class LineCounter:
             mon = sys.monitoring
             free = [i for i in (mon.COVERAGE_ID, 4, 5) if mon.get_tool(i) is None]
             if not free:  # the user runs under coverage.py or a debugger: leave them alone
+                self.unavailable = True
                 return
             self._tool = free[0]
             mon.use_tool_id(self._tool, "goodnight")

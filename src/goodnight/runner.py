@@ -335,6 +335,7 @@ def main(argv: list[str] | None = None) -> int:
         result["measures"]["compiled"] = rec.compiled
         result["measures"]["scaler"] = rec.scaler
         result["measures"]["coverage"] = lines.counts
+        result["measures"]["coverage_unavailable"] = lines.unavailable
         result["measures"]["api_batch"] = api.HOOKS.used
         result["measures"]["coverage_stopped"] = rec.compiled and probe != "eager"
         if probe == "baseline":

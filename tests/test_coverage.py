@@ -138,3 +138,36 @@ def test_forward_and_error_branches_are_not_step_gated(tmp_path):
     finally:
         counter.stop()
     assert [i["test"] for i in step_gated(counter.counts)] == ["if i > 1000:"]
+
+
+@pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="sys.monitoring is Python 3.12+")
+def test_tool_ids_taken_is_reported():
+    mon = sys.monitoring
+    mine = [i for i in (mon.COVERAGE_ID, 4, 5) if mon.get_tool(i) is None]
+    for i in mine:
+        mon.use_tool_id(i, "someone else")
+    try:
+        c = LineCounter([])
+        c.start()
+        c.stop()
+        assert c.unavailable
+    finally:
+        for i in mine:
+            mon.free_tool_id(i)
+
+
+def test_coverage_unavailable_finding(tmp_path):
+    from goodnight.session import Target, _step_gated
+    res = [{"measures": {"coverage": {}, "coverage_unavailable": True}}]
+    [f] = _step_gated(res, Target(tmp_path / "t.py", None, [], tmp_path))
+    assert (f.level, f.id) == ("UNSEEN", "coverage_unavailable")
+
+
+def test_step_gated_finding_does_not_repeat_itself(tmp_path):
+    from goodnight.session import Target, _step_gated
+    t = tmp_path / "t.py"
+    t.write_text("for it in range(99):\n    x = 1\n    if it > 1500:\n        x = 2\n    if it > 3000:\n        x = 3\n")
+    res = [{"measures": {"coverage": {str(t): {1: 100, 2: 99, 3: 99, 5: 99}}}}]
+    [f] = _step_gated(res, Target(t, None, [], tmp_path))
+    assert f.title == "Code that never ran in 99 iterations: if it > 1500:" and f.where == "t.py:3"
+    assert f.evidence == ("t.py:5 if it > 3000: also never ran",), f.evidence

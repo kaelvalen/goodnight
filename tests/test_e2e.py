@@ -244,7 +244,7 @@ def test_cannot_overfit(script):
     assert "cannot_overfit" in [f["id"] for f in rep["findings"] if f["level"] == "WARN"], proc.stdout
 
 
-@pytest.mark.parametrize("name,unseen", [("healthy_warmup.py", "overfit_warmup"), ("healthy_classifier.py", None),
+@pytest.mark.parametrize("name,unseen", [("healthy_warmup.py", "overfit_not_applicable"), ("healthy_classifier.py", None),
                                          ("healthy_loop.py", "overfit_not_applicable"), ("healthy_cycle_loader.py", None)])
 def test_overfit_healthy(script, name, unseen):
     proc, rep = run_goodnight(str(script(name)))

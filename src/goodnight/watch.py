@@ -108,6 +108,9 @@ class ClampWatch(TorchFunctionMode):
 INF_OK = {"masked_fill", "masked_fill_", "fill_", "full", "full_like", "where", "index_fill", "index_fill_",
           "new_full", "scatter", "scatter_", "masked_scatter", "masked_scatter_"}
 
+# allocations whose values are whatever the memory held: a stale NaN there is not a birth (every nn.Linear does this)
+UNFILLED = {"empty", "empty_like", "empty_permuted", "empty_strided", "new_empty", "new_empty_strided", "resize_"}
+
 
 def _tensors(obj):
     if isinstance(obj, torch.Tensor):
@@ -155,6 +158,8 @@ class NanWatch(TorchFunctionMode):
         inplace = name.endswith("_") and not name.startswith("_")
         before = (_had(torch.isnan, args, kwargs), _had(torch.isinf, args, kwargs)) if inplace else None
         out = func(*args, **kwargs)
+        if name in UNFILLED:
+            return out
         from .instruments import StopProbe
         if self.origin is None and _has(torch.isnan, out):
             had_nan = before[0] if before else _had(torch.isnan, args, kwargs)

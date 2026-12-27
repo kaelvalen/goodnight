@@ -67,6 +67,18 @@ def test_nan_watch_ignores_masking_and_inherited_nan():
     assert watch.origin is None and watch.first_inf is None
 
 
+def test_nan_watch_ignores_unfilled_memory():
+    """nn.Linear allocates with torch.empty: stale NaN or inf there must not stop the search for the origin."""
+    from goodnight.watch import NanWatch
+
+    def stale(*size):
+        return torch.tensor([float("nan"), float("inf")])
+    stale.__name__ = "empty"
+    watch = NanWatch(HERE, lambda: 0)
+    out = watch.__torch_function__(stale, (), (2,))
+    assert out.isnan().any() and watch.origin is None and watch.first_inf is None
+
+
 def test_fp16_max():
     watch = ClampWatch(HERE)
     with watch:

@@ -125,7 +125,7 @@ def _branches(mults: list[float], steps: list[dict], result: dict, mode: str, st
             bad, why = True, f"the script raised {e['type']}: {e['message']} at step {len(steps)}"
         if not (bad or done):
             break
-        out.append({"mult": mult, "mode": mode, "pre_loss": losses[n - 1], "losses": part,
+        out.append({"mult": mult, "mode": mode, "pre_loss": losses[n - 1], "pre": pre, "losses": part,
                     "diverged": bad, "reason": why})
         if not done:
             break

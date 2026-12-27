@@ -27,13 +27,19 @@ class Report:
 def verdict(r: Report) -> str:
     if r.goodnight_error:
         return NOT_CHECKED
-    return NOT_SAFE if any(f.level == "FAIL" for f in r.findings) else SAFE
+    if any(f.level == "FAIL" for f in r.findings):
+        return NOT_SAFE
+    warns = sum(f.level == "WARN" for f in r.findings)
+    return f"Sleep at your own risk: {_count(warns, 'warning', 'warnings')}." if warns else SAFE
 
 
 def exit_code(r: Report) -> int:
+    """0 safe, 1 a FAIL, 2 goodnight could not check, 3 warnings only (silence a deliberate one in the config)."""
     if r.goodnight_error:
         return 2
-    return 1 if any(f.level == "FAIL" for f in r.findings) else 0
+    if any(f.level == "FAIL" for f in r.findings):
+        return 1
+    return 3 if any(f.level == "WARN" for f in r.findings) else 0
 
 
 def _count(n: int, one: str, many: str) -> str:

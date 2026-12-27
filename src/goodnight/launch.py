@@ -25,8 +25,11 @@ def run_probe(spec: dict, timeout_s: float) -> dict:
         only.mkdir(exist_ok=True)
         (only / "goodnight").symlink_to(Path(__file__).resolve().parent, target_is_directory=True)
     path = os.pathsep.join(p for p in (str(only), os.environ.get("PYTHONPATH")) if p)
-    env = os.environ | {"WANDB_MODE": "disabled", "GOODNIGHT_PROBE": probe, "PYTHONDONTWRITEBYTECODE": "1",
-                        "PYTHONPATH": path} | spec.get("env", {})
+    # experiment trackers stay local: a probe is not a run, and the real run's dashboard must not fill with them
+    trackers = {"WANDB_MODE": "disabled", "MLFLOW_TRACKING_URI": (tmpdir / "mlruns").as_uri(),
+                "COMET_START_ONLINE": "false", "COMET_OFFLINE_DIRECTORY": str(tmpdir / "comet")}
+    env = os.environ | trackers | {"GOODNIGHT_PROBE": probe, "PYTHONDONTWRITEBYTECODE": "1",
+                                   "PYTHONPATH": path} | spec.get("env", {})
     with open(log_path, "wb") as log:
         proc = subprocess.Popen([spec.get("python") or sys.executable, "-m", "goodnight.runner", str(spec_path)],
                                 cwd=spec["target"]["cwd"], env=env, stdin=subprocess.DEVNULL,

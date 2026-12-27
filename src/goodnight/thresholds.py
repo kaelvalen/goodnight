@@ -116,4 +116,13 @@ LR_NORMAL_STEPS = 10
 LR_RAMP_STEPS = 20
 LR_HOLD_STEPS = 30
 LR_DIVERGE_RATIO = 3.0
+# Stall: a branch that neither diverges nor learns. Very high learning rates often collapse a
+# transformer to one prediction, the loss held near ln C, without ever rising 3x. Judged against the
+# 0.25x branch: when the quarter learned (held loss at least LR_STALL_LEARNED below its start, relative
+# to its size), a branch that made under LR_STALL_PROGRESS of the quarter's progress stalls.
+# Calibrated 2026-12-20: healthy min progress 1.0 at 1x and 0.63 at 2x (healthy_transformer_warmup,
+# whose full run at 2x degrades for a while and recovers); broken_lr_collapse 0.21 at 1x and 0.12 at 2x
+# (its full run ends at 3.66 against ln 64 = 4.16). One broken script so far: thin evidence.
+LR_STALL_LEARNED = 0.10
+LR_STALL_PROGRESS = 0.35
 SCALER_STALL_UPDATES = 20  # in a margin branch: GradScaler updates in a row without an optimizer step

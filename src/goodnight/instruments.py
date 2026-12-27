@@ -1,7 +1,9 @@
 """Hooks that watch a training loop from the outside: optimizer steps, the loss, the model."""
 
+import functools
 import inspect
 import time
+import weakref
 from collections import Counter, defaultdict
 
 import torch
@@ -9,6 +11,8 @@ import torch.nn.modules.module as module_hooks
 import torch.optim.optimizer as optimizer_hooks
 
 from .trends import memory_now
+
+DEAD_TRACK_STEPS = 3  # steps whose module outputs are followed, to tell why a parameter got no gradient
 
 
 class StopProbe(BaseException):
@@ -119,6 +123,14 @@ class Recorder:
         self.channels: dict[str, list] = {}  # input name -> [min per channel, max per channel, samples]
         self._captured_step = -1
         self.scaler: list[list[float]] = []  # [step, scale before, scale after] per GradScaler.update
+        # the first DEAD_TRACK_STEPS steps: id(output tensor) -> [weakref, module ids, got a gradient, detached]
+        self._outs: dict[int, list] = {}
+        self._freed: list[list] = []  # records whose tensor was freed and whose id a new tensor took
+        self._ran: dict[int, bool] = {}  # id(module) -> some output of it required grad
+        # flips off once (after DEAD_TRACK_STEPS steps, or on compile): a hook reading a value that changes
+        # every step would make dynamo recompile the model each step, and fail under fullgraph=True
+        self._tracking = True
+        self._real_detach = torch.Tensor.detach
 
     # hooks
 
@@ -167,10 +179,75 @@ class Recorder:
 
     def _fwd_post(self, module, args, output):
         self._depth = max(0, self._depth - 1)
+        if self._tracking:
+            self._track(module, output)
+
+    def _track(self, module, output):
+        if isinstance(output, torch.Tensor):
+            tensors = [output]
+        elif isinstance(output, (tuple, list)):
+            tensors = [t for t in output if isinstance(t, torch.Tensor)]
+        elif isinstance(output, dict):  # also a Hugging Face ModelOutput
+            tensors = [t for t in output.values() if isinstance(t, torch.Tensor)]
+        else:
+            tensors = []
+        req = False
+        for t in tensors:
+            if not t.requires_grad:
+                continue
+            req = True
+            rec = self._outs.get(id(t))
+            if rec is not None and rec[0]() is t:  # Identity, Dropout in eval: the same tensor again
+                rec[1].add(id(module))
+                continue
+            if rec is not None:  # the old tensor is gone and its id reused: keep what it showed
+                self._freed.append(rec)
+            rec = [weakref.ref(t), {id(module)}, False, False]
+            try:
+                t.register_hook(lambda g, rec=rec: rec.__setitem__(2, True))
+            except RuntimeError:
+                continue
+            self._outs[id(t)] = rec
+        self._ran[id(module)] = self._ran.get(id(module), False) or req
+
+    def _why_dead(self, params: list[torch.Tensor]) -> dict[str, str]:
+        """Why each parameter got no gradient: the layer never ran, ran without grad, had its output
+        detached, or ran and nobody used its output ('unused', the only harmless one)."""
+        owner, parent = {}, {}
+        for r in self.roots:
+            for m in r.modules():
+                for c in m.children():
+                    parent.setdefault(id(c), m)
+                for p in m.parameters(recurse=False):
+                    owner.setdefault(id(p), m)
+        got, detached = defaultdict(bool), defaultdict(bool)
+        for ref, mids, g, d in [*self._outs.values(), *self._freed]:
+            for mid in mids:
+                got[mid] |= g
+                detached[mid] |= d and not g
+        why = {}
+        for p in params:
+            m = owner.get(id(p))
+            chain = []
+            while m is not None:
+                chain.append(id(m))
+                m = parent.get(id(m))
+            if not chain or chain[0] not in self._ran:
+                w = "never_ran"
+            elif not self._ran[chain[0]]:
+                w = "no_grad"
+            elif any(detached[mid] for mid in chain):
+                w = "detached"
+            elif got[chain[0]]:
+                w = "reached"  # its output got a gradient, the parameter did not: not a dropped output
+            else:
+                w = "unused"
+            why[self.param_names[id(p)]] = w
+        return why
 
     def _set_loss(self, t):
         if isinstance(t, torch.Tensor) and t.numel() == 1 and id(t) != self._scaled_id:
-            self._loss = float(t.detach())
+            self._loss = float(self._real_detach(t))
 
     def _step_pre(self, optimizer, args, kwargs):
         self._watch_off()  # watch the user's forward and backward, not our statistics or the optimizer
@@ -209,11 +286,16 @@ class Recorder:
             "wait": wait,
             "lr": float(lr) if lr is not None else None,
         }
+        if self._tracking:
+            self._pending[id(optimizer)]["dead_why"] = self._why_dead([p for p in live if p.grad is None])
         self._loss = None
         self._scaled_id = None
 
     def _step_post(self, optimizer, args, kwargs):
         self._updates_since_step = 0
+        self._outs, self._freed, self._ran = {}, [], {}  # each step's outputs are judged on their own
+        if self._tracking and len(self.steps) + 1 >= DEAD_TRACK_STEPS:
+            self._tracking = False
         record = self._pending.pop(id(optimizer), None)
         if record is not None:
             record["i"] = len(self.steps)
@@ -230,6 +312,7 @@ class Recorder:
         if not self.compiled and self.on_compile is not None:
             self.on_compile()
         self.compiled = True
+        self._tracking = False
 
     def _watch_off(self):
         if self._watch_on:
@@ -262,15 +345,39 @@ class Recorder:
                            (tensors[0] if len(tensors) == 1 else None))
             return real_autograd_backward(tensors, *args, **kwargs)
 
+        real_detach = self._real_detach
+
+        def detach(t, *args, **kwargs):
+            if self._outs:
+                rec = self._outs.get(id(t))
+                if rec is not None and rec[0]() is t:
+                    rec[3] = True
+            return real_detach(t, *args, **kwargs)
+
         torch.Tensor.backward = tensor_backward
         torch.autograd.backward = autograd_backward
+        torch.Tensor.detach = detach
+        # shortcut: only .detach() counts as cutting an output off; .data and torch.detach() read as unused
         self._restore = [(torch.Tensor, "backward", real_tensor_backward),
-                         (torch.autograd, "backward", real_autograd_backward)]
+                         (torch.autograd, "backward", real_autograd_backward),
+                         (torch.Tensor, "detach", real_detach)]
         real_compile = torch.compile
 
-        def compile_(*args, **kwargs):
-            self._compiling()
-            return real_compile(*args, **kwargs)
+        def compile_(model=None, *args, **kwargs):
+            out = real_compile(model, *args, **kwargs)
+            if model is None:  # torch.compile(mode=...) as a decorator: it calls torch.compile again on the function
+                return out
+            if isinstance(model, torch.nn.Module):
+                self._compiling()
+                return out
+
+            # a function counts once it runs: libraries (bitsandbytes) compile helpers at import that training never calls
+            @functools.wraps(model)
+            def compiled(*a, **k):
+                self._compiling()
+                return out(*a, **k)
+
+            return compiled
 
         torch.compile = compile_
         self._restore.append((torch, "compile", real_compile))

@@ -8,7 +8,7 @@ license = "MIT"
 dependencies = ["torch>=2.1"]
 keywords = ["pytorch", "training", "deep-learning", "debugging", "machine-learning"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",

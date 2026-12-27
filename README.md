@@ -9,7 +9,7 @@ pip install goodnight
 goodnight train.py --lr 3e-4 --epochs 40
 ```
 
-The last line of the report is either `Safe to sleep.` or `Don't go to bed yet.`, and above it are the reasons, with the file and line wherever goodnight can point at one. goodnight runs the code; it does not read it and guess.
+The last line of the report is `Safe to sleep.`, `Sleep at your own risk: 2 warnings.` or `Don't go to bed yet.`, and above it are the reasons, with the file and line wherever goodnight can point at one. goodnight runs the code; it does not read it and guess.
 
 ## What a report looks like
 
@@ -44,9 +44,9 @@ Checked 50 optimizer steps in 10s (startup 1s); probes: baseline, NaN origin, LR
 Don't go to bed yet.
 ```
 
-Run `goodnight demo` to see all six; it takes under a minute on a laptop CPU and ends with `goodnight caught 6 of 6`.
+Run `goodnight demo` to see all six; it takes under a minute on a laptop CPU. Five of them end in a FAIL or a warning that stops the run. The sixth gates its broken code on step 1500, which no probe of a few minutes reaches: goodnight lists that line as code that never ran, and its verdict stays `Safe to sleep.`
 
-There are three levels in a report. FAIL is reserved for facts: something that happened while goodnight ran your script, such as a crash, a NaN, or a checkpoint that does not load back. WARN is a measured risk with its evidence, and you decide. UNSEEN is what goodnight could not check and why, so that a quiet report never pretends to cover more than it did. Exit codes follow the verdict: 0 when there is no FAIL, 1 when there is one, 2 when goodnight itself could not check the run.
+There are three levels in a report. FAIL is reserved for facts: something that happened while goodnight ran your script, such as a crash, a NaN, or a checkpoint that does not load back. WARN is a measured risk with its evidence, and you decide. UNSEEN is what goodnight could not check and why, so that a quiet report never pretends to cover more than it did. The verdict follows the worst level: a FAIL means `Don't go to bed yet.`, a WARN means `Sleep at your own risk`, and only a report with neither says `Safe to sleep.` Exit codes: 0 safe, 1 a FAIL, 3 warnings and no FAIL, 2 when goodnight itself could not check the run. A warning you have judged deliberate can be silenced, below.
 
 ## Why it exists
 
@@ -90,7 +90,7 @@ import goodnight
 x, y = goodnight.batch(x, y)  # the last argument is the target
 ```
 
-A loop that fits no pattern can hand goodnight the pieces. Running the file with plain `python` then checks it, and on a FAIL the script stops at that line with exit code 1, so the long run after the call never starts:
+A loop that fits no pattern can hand goodnight the pieces. Running the file with plain `python` then checks it, and on a FAIL or a warning the script stops at that line with the same exit code as the command line, so the long run after the call never starts:
 
 ```python
 goodnight.check(model, loader, loss_fn, optimizer, steps=20_000)
@@ -107,7 +107,7 @@ ignore = [{ id = "clamp_saturates", where = "model.py:88", reason = "a hard limi
 
 ## What it does not see
 
-goodnight runs on one process and one device, and it has been tested on CPU and CUDA; Apple's MPS backend is untested. It does not support DDP, FSDP, `torchrun` or `accelerate launch`, nor JAX or TensorFlow. It cannot force code that only runs after a condition in your loop becomes true; it lists that code instead. It cannot know whether your training matches how the model will be served. A probe of a few minutes measures trends; a slope that only bends after hours is out of its reach. Each report says which of its checks did not apply to your script.
+goodnight runs on one process and one device, and it has been tested on CPU and CUDA; Apple's MPS backend is untested. It does not support DDP, FSDP, `torchrun` or `accelerate launch`, nor JAX or TensorFlow. It cannot force code that only runs after a condition in your loop becomes true; it lists that code instead. It cannot know whether your training matches how the model will be served. Experiment trackers are kept local during the probes: Weights & Biases is disabled, MLflow writes to a temporary folder unless your script sets its own tracking URI, and Comet runs offline when started with `comet_ml.start()`; a script that sets a remote MLflow URI itself or builds a `comet_ml.Experiment` directly still logs one run per probe. A probe of a few minutes measures trends; a slope that only bends after hours is out of its reach. Each report says which of its checks did not apply to your script.
 
 ## For coding agents
 

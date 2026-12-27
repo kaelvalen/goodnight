@@ -76,6 +76,19 @@ def metrics(rep: dict) -> dict:
             held = [x for x in br["losses"][T.LR_RAMP_STEPS:] if x is not None and math.isfinite(x)][-10:]
             if br["pre_loss"] and held:
                 out[f"margin_ratio_{br['mult']:g}x"] = sorted(held)[len(held) // 2] / br["pre_loss"]
+    by = {}  # mult -> (pre median, held median), across the replay probes or one snapshot probe
+    for key, m in p.items():
+        for br in (m.get("branches") or []) if key.startswith("lr_margin") else []:
+            held = [x for x in br["losses"][T.LR_RAMP_STEPS:] if x is not None and math.isfinite(x)][-10:]
+            pre = [x for x in br.get("pre") or [br["pre_loss"]] if x is not None]
+            if held and pre and not br["diverged"]:
+                by[br["mult"]] = (sorted(pre)[len(pre) // 2], sorted(held)[len(held) // 2])
+    if 0.25 in by:
+        pre, held = by[0.25]
+        out["margin_learned_0.25x"] = (pre - held) / abs(pre) if pre else 0.0
+        for mult in (1.0, 2.0):
+            if mult in by and pre - held > 0:
+                out[f"margin_progress_{mult:g}x"] = (by[mult][0] - by[mult][1]) / (pre - held)
     gated = [f for f in rep["findings"] if f["id"] == "step_gated"]
     if gated:
         out["step_gated"] = len(gated[0]["evidence"])

@@ -20,6 +20,7 @@ def test_healthy_is_safe(script):
 @pytest.mark.parametrize("name,fid,needle", [
     ("dead_head.py", "dead_param", "head.weight"),
     ("detached_encoder.py", "dead_param", "enc."),
+    ("nograd_encoder.py", "dead_param", "enc."),
     ("nan_loss.py", "nonfinite", "step 5"),
     ("crash_at_step3.py", "crash", "crash_at_step3.py:"),
 ])
@@ -28,6 +29,13 @@ def test_failures(script, name, fid, needle):
     assert proc.returncode == 1 and rep["verdict"] == "Don't go to bed yet."
     f = next(f for f in rep["findings"] if f["id"] == fid)
     assert needle in json.dumps(f)
+
+
+def test_unused_pooler_warns_and_sleeps(script):
+    proc, rep = run_goodnight(str(script("unused_pooler.py")))
+    assert proc.returncode == 0 and rep["verdict"] == "Safe to sleep."
+    [f] = [f for f in rep["findings"] if f["id"].startswith("dead_param")]
+    assert f["id"] == "dead_param_unused" and "pooler.0.weight" in json.dumps(f)
 
 
 def test_old_files_byte_identical(script):
@@ -122,6 +130,28 @@ def test_archive_module_writers_are_redirected(script):
     proc, _ = run_goodnight(str(s))
     assert proc.returncode == 0, proc.stdout
     assert (d / "config.yaml").read_text() == "lr: 1\n" and not (d / "snapshot.xz").exists()
+
+
+def test_a_script_sees_its_own_redirected_checkpoint(script):
+    s = script("checks_own_checkpoint.py")
+    proc, rep = run_goodnight(str(s))
+    assert proc.returncode == 0 and not any(f["id"] == "crash" for f in rep["findings"]), proc.stdout
+    assert not (s.parent / "last.pt").exists()
+
+
+def test_rmtree_keeps_an_old_file_the_script_rewrote(script):
+    s = script("rewrite_then_rmtree.py")
+    old = s.parent / "runs" / "old"
+    old.mkdir(parents=True)
+    (old / "w.pt").write_bytes(b"yesterday")
+    proc, _ = run_goodnight(str(s))
+    assert (old / "w.pt").read_bytes() == b"yesterday", proc.stdout
+
+
+def test_experiment_trackers_stay_local(script, monkeypatch):
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://tracking.example:5000")
+    proc, rep = run_goodnight(str(script("trackers_local.py")))
+    assert proc.returncode == 0 and not any(f["id"] == "crash" for f in rep["findings"]), proc.stdout
 
 
 def test_python_floor_is_311():  # 3.10 is end of life and its pathlib bypasses the sandbox

@@ -52,7 +52,7 @@ def check(model, loader, loss_fn, optimizer, steps: int | None = None):
                              parse_budget(os.environ.get("GOODNIGHT_BUDGET", "8m")))
         print(render_text(report), end="")
         write_files(report, script.parent)
-        if exit_code(report):  # a FAIL, or goodnight could not check: the long run after this call must not start
+        if exit_code(report):  # a FAIL, a warning, or goodnight could not check: the long run must not start
             raise SystemExit(exit_code(report))
         return report
     device = next(model.parameters()).device

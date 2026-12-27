@@ -10,6 +10,19 @@ def test_sampled_steps_only(script, tmp_path):
     assert r["measures"]["clamp_steps"] == 3 and r["measures"]["compiled"] is False
 
 
+def test_compiling_a_helper_is_not_compiled_until_it_runs(script, tmp_path):
+    r = run_probe(spec_for(script("compiled_helper_unused.py"), tmp_path), 120)
+    assert r["status"] == "done" and r["measures"]["compiled"] is False
+    r = run_probe(spec_for(script("compiled_helper_used.py"), tmp_path / "used"), 120)
+    assert r["status"] == "done" and r["measures"]["compiled"] is True
+
+
+def test_fullgraph_model_is_not_recompiled_by_goodnight(script, tmp_path):
+    # a hook that reads a value changing every step makes dynamo recompile; fullgraph=True then fails
+    r = run_probe(spec_for(script("healthy_r_fullgraph.py"), tmp_path), 120)
+    assert r["status"] == "done", r.get("error")
+
+
 def test_compiled_baseline_skips_samples(script, tmp_path):
     r = run_probe(spec_for(script("healthy_compile.py"), tmp_path), 120)
     assert r["measures"]["compiled"] is True and r["measures"]["clamps"] == {"skipped": "compiled"}
@@ -53,3 +66,17 @@ def test_nonfinite_points_at_line(script, name, needle):
     proc, rep = run_goodnight(str(s))
     [f] = [f for f in rep["findings"] if f["id"] == "nonfinite"]
     assert any(f"{name}:{line}" in e for e in f["evidence"]), f
+
+
+def test_overfit_is_skipped_while_warmup_outlasts_it(script):
+    proc, rep = run_goodnight(str(script("healthy_warmup.py")))
+    [f] = [f for f in rep["findings"] if f["id"] == "overfit_not_applicable"]
+    assert "warms up until step 1000" in f["title"], proc.stdout
+    assert "overfit one batch" not in rep["checked"]["probes"]
+
+
+def test_lr_margin_runs_before_overfit(script):
+    proc, rep = run_goodnight(str(script("healthy_compile.py")))
+    probes = rep["checked"]["probes"]
+    margin = next(i for i, p in enumerate(probes) if p.startswith("LR margin"))
+    assert margin < probes.index("overfit one batch"), probes

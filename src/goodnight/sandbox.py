@@ -15,6 +15,18 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# the sandbox's own checks read the real disk: once installed, os.stat and os.lstat follow redirects
+_lstat, _stat = os.lstat, os.stat
+
+
+def _lexists(p) -> bool:
+    try:
+        _lstat(p)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules"}
 # HfApi methods that only read; every other public method changes something on the Hub and is blocked
 HUB_READS = ("list_", "get_", "repo_info", "model_info", "dataset_info", "space_info", "file_exists",
@@ -102,19 +114,23 @@ def redirect_path(path, policy: Policy) -> Path | None:
 def _is_old(path: str, policy: Policy) -> bool:
     """A file or directory that holds data from before the session: protected from delete and move.
     A directory's own mtime is not enough, since creating a subdirectory in it bumps it."""
-    return is_protected(path, policy) or (os.path.isdir(path) and _has_old_file(path, policy))
+    try:
+        is_dir = stat.S_ISDIR(_stat(path).st_mode)
+    except (OSError, ValueError):
+        is_dir = False
+    return is_protected(path, policy) or (is_dir and _has_old_file(path, policy))
 
 
 def is_protected(path, policy: Policy) -> bool:
     p = os.path.abspath(os.fsdecode(os.fspath(path)))
-    if not os.path.lexists(p) or redirect_path(p, policy) is None:
+    if not _lexists(p) or redirect_path(p, policy) is None:
         return False
-    return os.lstat(p).st_mtime_ns < policy.session_start_ns
+    return _lstat(p).st_mtime_ns < policy.session_start_ns
 
 
 def _has_old_file(directory: str, policy: Policy) -> bool:
     for root, _, files in os.walk(directory):
-        if any(os.lstat(os.path.join(root, f)).st_mtime_ns < policy.session_start_ns for f in files):
+        if any(_lstat(os.path.join(root, f)).st_mtime_ns < policy.session_start_ns for f in files):
             return True
     return False
 
@@ -141,7 +157,7 @@ def snapshot_tree(root: Path, exempt: tuple[Path, ...], limit: int = 200_000) ->
         for f in filenames:
             p = os.path.join(dirpath, f)
             try:
-                st = os.lstat(p)
+                st = _lstat(p)
             except OSError:
                 continue
             out[p] = [st.st_size, st.st_mtime_ns, st.st_mode]
@@ -163,6 +179,7 @@ def install(policy: Policy, log: SideEffectLog) -> None:
     real_mkdir, real_utime, real_chmod = os.mkdir, os.utime, os.chmod
     real_copymode, real_copystat = shutil.copymode, shutil.copystat
     real_rename, real_replace, real_rmtree = os.rename, os.replace, shutil.rmtree
+    real_stat, real_lstat = os.stat, os.lstat
 
     def key(path) -> str:
         return os.path.abspath(os.fsdecode(os.fspath(path)))
@@ -214,7 +231,7 @@ def install(policy: Policy, log: SideEffectLog) -> None:
 
     def gn_mkdir(path, mode=0o777, *args, **kwargs):
         k = key(path)
-        existed = os.path.lexists(k)
+        existed = _lexists(k)
         real_mkdir(path, mode, *args, **kwargs)
         if not existed and redirect_path(k, policy) is not None:
             log.created_dirs.append(k)  # removed after the probe if still empty
@@ -233,6 +250,15 @@ def install(policy: Policy, log: SideEffectLog) -> None:
         if not isinstance(path, int) and is_protected(path, policy):
             return None
         return real_chmod(path, *args, **kwargs)
+
+    def seen(real):
+        # os.path.exists, isfile, getsize and pathlib all go through os.stat: a script that saved a
+        # checkpoint must find it where it put it
+        def stat(path, *args, dir_fd=None, **kwargs):
+            if log.redirected and dir_fd is None and not isinstance(path, int):
+                path = log.redirected.get(key(path), path)
+            return real(path, *args, dir_fd=dir_fd, **kwargs)
+        return stat
 
     def metadata_copy(real):
         # copy/copy2 send the bytes through open() (redirected) and then chmod/utime the destination
@@ -278,9 +304,10 @@ def install(policy: Policy, log: SideEffectLog) -> None:
             return out
         return move
 
-    # shortcut: os.path.exists and friends do not see redirected files; fine until a script branches on its own checkpoint existing (plan 2 short-epoch tests will show it)
+    # shortcut: os.listdir and glob do not list redirected files; fine until a script rotates its own checkpoints by listing them
     builtins.open = io.open = gn_open
     os.open, os.mkdir, os.utime, os.chmod = gn_os_open, gn_mkdir, gn_utime, gn_chmod
+    os.stat, os.lstat = seen(real_stat), seen(real_lstat)
     shutil.copymode, shutil.copystat = metadata_copy(real_copymode), metadata_copy(real_copystat)
     _patch_bound_opens(gn_open)
     os.remove, os.unlink = guarded_delete(real_remove), guarded_delete(real_unlink)

@@ -25,9 +25,10 @@ If `goodnight` is not installed: `pip install goodnight` (or `uv add --dev goodn
 The last line is the verdict.
 
 - **Don't go to bed yet.** At least one FAIL. A FAIL is a fact that happened during the probes (a crash, a NaN, a checkpoint that does not load). Fix every FAIL, then run goodnight again. Never launch the long run on this verdict, and never tell the user the run is fine.
-- **Safe to sleep.** No FAIL. WARN and UNSEEN items may remain: show every one of them to the user, with its evidence, before launching. A WARN is a measured risk (thin learning-rate margin, a clamp blocking most of its gradient, a leak); the user decides. UNSEEN lists what goodnight could not check and why; do not present those parts as checked.
+- **Sleep at your own risk: N warnings.** No FAIL, at least one WARN. A WARN is a measured risk with its evidence (thin learning-rate margin, a clamp blocking most of its gradient, a leak). Do not launch on this verdict by yourself: show every WARN to the user with its evidence and let them decide. If the user says a warning is deliberate, they can silence it (below) and the verdict becomes "Safe to sleep."
+- **Safe to sleep.** No FAIL and no WARN. UNSEEN items may remain: show them to the user before launching. UNSEEN lists what goodnight could not check and why; do not present those parts as checked.
 
-Exit codes: 0 no FAIL, 1 at least one FAIL, 2 goodnight itself could not check the run (its message says why; fix that and rerun).
+Exit codes: 0 safe, 1 at least one FAIL, 2 goodnight itself could not check the run (its message says why; fix that and rerun), 3 warnings and no FAIL.
 
 Reports are also written next to the script: `goodnight-report.md` and `goodnight-report.json` (or under `--report-dir DIR`).
 

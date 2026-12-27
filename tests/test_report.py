@@ -16,6 +16,18 @@ def test_verdict_and_exit_code():
     assert exit_code(broken) == 2
 
 
+def test_a_warning_is_not_safe_to_sleep():
+    # an agent reads the last line and the exit code: a measured risk must not say "Safe to sleep."
+    warn = Finding("WARN", "lr_margin", "Thin learning-rate margin")
+    unseen = Finding("UNSEEN", "probe_timeout", "Baseline did not reach 50 steps in 480s")
+    assert verdict(Report("t.py", [warn, unseen], {})) == "Sleep at your own risk: 1 warning."
+    assert verdict(Report("t.py", [warn, warn], {})) == "Sleep at your own risk: 2 warnings."
+    assert exit_code(Report("t.py", [warn, unseen], {})) == 3
+    fail = Finding("FAIL", "crash", "The script crashed")
+    assert verdict(Report("t.py", [fail, warn], {})) == "Don't go to bed yet."
+    assert exit_code(Report("t.py", [fail, warn], {})) == 1
+
+
 def test_render_text_orders_sections_and_ends_with_verdict():
     r = Report("t.py", [Finding("UNSEEN", "a", "seen nothing"), Finding("FAIL", "b", "bad", ("step 3",), "t.py:9")],
                {"redirected": 2, "skipped_deletes": 1, "blocked_uploads": 0})

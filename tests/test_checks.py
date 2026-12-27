@@ -40,6 +40,19 @@ def test_none_grad_every_step_is_dead():
     assert analyze_baseline(result("done", steps))[0].id == "dead_param"
 
 
+def test_unused_output_is_unseen_not_a_fail():  # a pooler the pooling skips: runs, output dropped
+    steps = [dict(step(i, 1.0, none=("pool.weight",)), dead_why={"pool.weight": "unused"}) for i in range(3)]
+    [f] = analyze_baseline(result("done", steps))
+    assert (f.level, f.id) == ("UNSEEN", "dead_param_unused") and "pool.weight" in "".join(f.evidence)
+
+
+def test_detached_or_no_grad_output_stays_a_fail():
+    for why in ("detached", "no_grad", "never_ran"):
+        steps = [dict(step(i, 1.0, none=("enc.weight",)), dead_why={"enc.weight": w})
+                 for i, w in enumerate(("unused", why, "unused"))]
+        assert [(f.level, f.id) for f in analyze_baseline(result("done", steps))] == [("FAIL", "dead_param")]
+
+
 def test_a_param_alive_once_is_not_dead():
     steps = [step(0, 1.0, grads={"a": [1.0, 0.0], "b": [0.5, 0.0]})] + \
             [step(i, 1.0, grads={"a": [1.0, 0.0], "b": [0.0, 1.0]}) for i in range(1, 4)]
@@ -270,3 +283,32 @@ def test_checkpoint_path_shown_from_the_working_folder(tmp_path, monkeypatch):
     [f] = [g for g in analyze({"probe": "short_epoch", "status": "done", "steps": [], "measures": {"roundtrip": [row]}})
            if g.id == "ckpt_unreadable"]
     assert f.title == "Checkpoint ckpt/last.pt does not load back: EOFError"
+
+
+def test_detach_is_seen_after_the_detached_tensor_is_freed():
+    # enc(x).detach() frees enc's output; a later tensor takes its id and must not erase the detach
+    import torch
+    from goodnight.instruments import Recorder, StopProbe
+
+    class Net(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.enc, self.dec = torch.nn.Linear(8, 8), torch.nn.Linear(8, 1)
+
+        def forward(self, x):
+            return self.dec(self.enc(x).detach())
+
+    torch.manual_seed(0)
+    model, x = Net(), torch.randn(4, 8)
+    opt = torch.optim.SGD(model.parameters(), lr=0.05)
+    rec = Recorder(3)
+    try:
+        with rec:
+            for _ in range(5):
+                loss = model(x).pow(2).mean()
+                opt.zero_grad()
+                loss.backward()
+                opt.step()
+    except StopProbe:
+        pass
+    assert [r["dead_why"] for r in rec.steps] == [{"enc.weight": "detached", "enc.bias": "detached"}] * 3

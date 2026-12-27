@@ -143,3 +143,33 @@ def test_inconclusive_hint_knows_the_checkpoint():
     [f] = margin_findings([branch(0.25, True)], {"kind": "LambdaLR", "peak": [0.3], "peak_at": 2000}, from_checkpoint=True)
     assert "even a quarter of the peak learning rate diverged from the checkpoint's weights" in f.title
     assert not any("--from-checkpoint" in e for e in f.evidence)
+
+
+def run(mult, pre, held):
+    """A branch that did not diverge: 20 ramp steps, then 30 held at `held`."""
+    return {"mult": mult, "mode": "replay", "diverged": False, "reason": None, "pre": [pre] * 5, "pre_loss": pre,
+            "losses": [pre] * 20 + [held] * 30}
+
+
+def test_a_branch_stuck_at_chance_while_a_quarter_learns_is_a_warning():
+    # broken_lr_collapse.py: 0.25x falls from 4.29 to 3.15, 1x and 2x stay at ln 64 = 4.16 all night
+    sched = {"kind": "LambdaLR", "peak": [0.06], "peak_at": 1000}
+    [f] = margin_findings([run(0.25, 4.29, 3.15), run(1.0, 4.29, 4.12), run(2.0, 4.29, 4.16)], sched, classes=64)
+    assert (f.level, f.id) == ("WARN", "lr_margin") and f.title == "Training stalls at the schedule's peak learning rate"
+    assert "at 1x: the loss stays at 4.12 while at 0.25x it falls to 3.15" in f.evidence
+    assert "4.12 is chance level for 64 classes (ln 64 = 4.16)" in f.evidence
+
+
+def test_a_stall_at_2x_only_is_a_thin_margin():
+    sched = {"kind": "LambdaLR", "peak": [0.03], "peak_at": 1000}
+    [f] = margin_findings([run(0.25, 4.3, 3.3), run(1.0, 4.3, 3.0), run(2.0, 4.3, 4.1)], sched)
+    assert f.title == "Thin learning-rate margin: stable at the peak, stalls at 2x"
+    assert not any("chance level" in e for e in f.evidence)
+
+
+def test_slower_but_real_progress_is_not_a_stall():
+    # healthy_transformer_warmup.py: 2x makes 0.63 of the quarter's progress, and the full run is fine
+    sched = {"kind": "LambdaLR", "peak": [0.02], "peak_at": 1000}
+    assert margin_findings([run(0.25, 4.33, 3.47), run(1.0, 4.33, 3.19), run(2.0, 4.33, 3.79)], sched, classes=64) == []
+    # a quarter that barely learned gives nothing to compare with
+    assert margin_findings([run(0.25, 4.33, 4.0), run(1.0, 4.33, 4.33)], sched) == []

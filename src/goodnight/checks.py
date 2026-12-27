@@ -65,6 +65,7 @@ def _dead(steps: list[dict]) -> list[Finding]:
     for s in steps:
         by_opt[s["opt"]].append(s)
     dead: list[str] = []
+    unused: list[str] = []  # the layer ran every step and nothing used its output: a pooler the loss skips
     short: list[int] = []
     for records in by_opt.values():
         if len(records) < MIN_RECORDS_FOR_DEAD:
@@ -73,16 +74,29 @@ def _dead(steps: list[dict]) -> list[Finding]:
         names = {n for r in records for n in (*r["grads"], *r["none_grads"])}
         for n in sorted(names):
             if all(n in r["none_grads"] or (n in r["grads"] and r["grads"][n][1] == 1.0) for r in records):
-                dead.append(n)
+                whys = {r["dead_why"][n] for r in records if n in r.get("dead_why", {})}
+                (unused if whys == {"unused"} else dead).append(n)
     out = [Finding("UNSEEN", "dead_param_short",
                    f"The dead-parameter check needs {MIN_RECORDS_FOR_DEAD} steps per optimizer and saw {min(short)}")
            ] if short else []
+    if unused:
+        n = len(unused)
+        out.append(Finding("UNSEEN", "dead_param_unused",
+                           f"{n} trainable parameter{'s' if n > 1 else ''} never trained: the layer runs every step, "
+                           "but training never uses its output",
+                           _first(unused) + ("harmless unless serving uses that output (a pooler your own pooling "
+                                             "skips, for example); goodnight cannot see how the model is served",)))
     if not dead:
         return out
     n = len(dead)
     return out + [Finding("FAIL", "dead_param",
                     f"{n} trainable parameter{'s' if n > 1 else ''} never got a gradient in {len(steps)} steps",
-                    tuple(dead[:20]) + ((f"... and {n - 20} more",) if n > 20 else ()))]
+                    _first(dead))]
+
+
+def _first(names: list[str]) -> tuple[str, ...]:
+    n = len(names)
+    return tuple(names[:20]) + ((f"... and {n - 20} more",) if n > 20 else ())
 
 
 def _initial_loss(m: dict) -> list[Finding]:
@@ -384,7 +398,31 @@ def _overfit(result: dict, m: dict) -> list[Finding]:
     return []
 
 
-def margin_findings(branches: list[dict], schedule: dict, from_checkpoint: bool = False) -> list[Finding]:
+def _held(b: dict) -> tuple[float, float] | None:
+    """(start, held): medians of the branch's last normal losses and of its last 10 held ones."""
+    pre = [x for x in b.get("pre") or [] if x is not None and math.isfinite(x)]
+    held = [x for x in (b.get("losses") or [])[T.LR_RAMP_STEPS:] if x is not None and math.isfinite(x)][-10:]
+    if not pre or not held:
+        return None
+    return sorted(pre)[len(pre) // 2], sorted(held)[len(held) // 2]
+
+
+def _stall(by: dict, mult: float, classes: int | None) -> tuple[str, ...] | None:
+    """Evidence when the branch at `mult` made almost none of the progress the 0.25x branch made."""
+    q, b = _held(by.get(0.25, {})), _held(by.get(mult, {}))
+    if q is None or b is None or by[mult].get("diverged"):
+        return None
+    learned = q[0] - q[1]
+    if learned < T.LR_STALL_LEARNED * abs(q[0]) or (b[0] - b[1]) >= T.LR_STALL_PROGRESS * learned:
+        return None
+    out = (f"at {mult:g}x: the loss stays at {b[1]:.3g} while at 0.25x it falls to {q[1]:.3g}",)
+    if classes and classes > 1 and b[1] >= 0.95 * math.log(classes):
+        out += (f"{b[1]:.3g} is chance level for {classes} classes (ln {classes} = {math.log(classes):.3g})",)
+    return out
+
+
+def margin_findings(branches: list[dict], schedule: dict, from_checkpoint: bool = False,
+                    classes: int | None = None) -> list[Finding]:
     """branches: lr_margin results in the order they ran (0.25x, 1x, 2x; it stops after a divergence)."""
     by = {b["mult"]: b for b in branches}
     if by.get(0.25, {}).get("diverged"):
@@ -405,7 +443,15 @@ def margin_findings(branches: list[dict], schedule: dict, from_checkpoint: bool 
         title = ("Training diverges at the schedule's peak learning rate" if scheduled
                  else "Training diverges at its learning rate")
         return [Finding("WARN", "lr_margin", title, where + (f"at 1x: {by[1.0]['reason']}",))]
+    stall = _stall(by, 1.0, classes)
+    if stall:
+        title = ("Training stalls at the schedule's peak learning rate" if scheduled
+                 else "Training stalls at its learning rate")
+        return [Finding("WARN", "lr_margin", title, where + stall)]
     if by.get(2.0, {}).get("diverged"):
         return [Finding("WARN", "lr_margin", f"Thin learning-rate margin: stable at {at}, diverges at 2x",
                         where + (f"at 2x: {by[2.0]['reason']}",))]
+    stall = _stall(by, 2.0, classes)
+    if stall:
+        return [Finding("WARN", "lr_margin", f"Thin learning-rate margin: stable at {at}, stalls at 2x", where + stall)]
     return []

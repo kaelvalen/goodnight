@@ -77,6 +77,10 @@ def _overfit_applies(b: dict) -> bool | str:
         return "needs a DataLoader, or goodnight.batch(x, y) in your loop"
     if len({s["opt"] for s in b.get("steps") or []}) > 1:
         return "the script has several optimizers"
+    sched = m.get("schedule") or {}
+    if sched.get("kind") and (sched.get("peak_at") or 0) > T.OVERFIT_STEPS:
+        # its 200 steps would all run at a rising learning rate: inconclusive, and it costs the LR margin its budget
+        return f"the learning rate warms up until step {sched['peak_at']}, past the probe's {T.OVERFIT_STEPS} steps"
     return True
 
 
@@ -87,6 +91,7 @@ def _first_bad(b: dict) -> int | None:
     return None
 
 
+LATE_PROBES = {"overfit"}  # run after the LR margin
 # after the baseline, in order of value
 PROBES: list[Probe] = [
     Probe("nan_origin", "NaN origin", lambda b: _first_bad(b) is not None, lambda b: _first_bad(b) + 1, EAGER),
@@ -228,7 +233,9 @@ def _margin(target: Target, base: dict, tmpdir: Path, t0: float, budget_s: float
         out.append(Finding("UNSEEN", "lr_margin_incomplete",
                            f"LR margin: not finished at {missing} (the probe stopped before its last step)",
                            ("give goodnight more time with --budget",)))
-    return margin_findings(branches, schedule, bool(target.from_checkpoint)) + out, None
+    lf = (base.get("measures") or {}).get("loss_fn") or {}
+    classes = lf.get("classes") if lf.get("fn") == "cross_entropy" and not lf.get("smoothing") else None
+    return margin_findings(branches, schedule, bool(target.from_checkpoint), classes) + out, None
 
 
 def _step_gated(results: list[dict], target: Target) -> list[Finding]:
@@ -297,34 +304,41 @@ def run_session(target: Target, budget_s: float, steps: int = BASELINE_STEPS) ->
         crashed = base["status"] == "crashed"
         skipped_budget, skipped_crash = [], []
         startup = base.get("startup_s") or 0.0
-        for probe in PROBES if base["steps"] else []:
+        def probe_run(probe: Probe) -> None:
+            nonlocal findings
             applies = probe.applies(base)
             if applies is False:
-                continue
+                return
             if isinstance(applies, str):
                 findings.append(Finding("UNSEEN", f"{probe.name}_not_applicable", f"{probe.label}: {applies}"))
-                continue
+                return
             if crashed:
                 skipped_crash.append(probe.label)
-                continue
+                return
             remaining = budget_s - (time.monotonic() - t0)
             if remaining < 1.2 * startup + 20:
                 skipped_budget.append(probe.label)
-                continue
+                return
             res = run_probe(_spec(target, probe.name, probe.steps(base), tmpdir, probe.env),
                             timeout_s=probe_timeout(remaining, startup, probe.steps(base), step_seconds(base["steps"])))
             results.append(res)
             ran.append(probe.label)
             if probe.name == "nan_origin":
                 findings = [_with_origin(f, res.get("measures") or {}) if f.id == "nonfinite" else f for f in findings]
-                continue
+                return
             for f in analyze(res):
                 if not any(_same_crash(f, g) for g in findings):
                     findings.append(f)
+
+        # the LR margin before overfit: on a long run a learning rate that breaks at the peak costs the most
+        for probe in [p for p in PROBES if p.name not in LATE_PROBES] if base["steps"] else []:
+            probe_run(probe)
         if base["steps"] and not crashed:
             more, error_margin = _margin(target, base, tmpdir, t0, budget_s, startup, results, ran, skipped_budget)
             findings += more
             error = error or error_margin
+        for probe in [p for p in PROBES if p.name in LATE_PROBES] if base["steps"] else []:
+            probe_run(probe)
         findings += _step_gated(results, target)
         fc, dsk = _forecast(base, results)
         if not crashed:  # a run that crashes has no length, and nothing at risk to lose
